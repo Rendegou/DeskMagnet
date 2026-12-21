@@ -1,0 +1,39 @@
+name: Windows release check
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Successful Windows build run ID on main
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the exact candidate from this repository
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.build_run }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:BUILD_RUN -notmatch '^[0-9]+$') { throw 'Invalid run ID' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD_RUN" | ConvertFrom-Json
+          if ($run.path -ne '.github/workflows/windows.yml' -or $run.event -ne 'push' -or
+              $run.head_branch -ne 'main' -or $run.conclusion -ne 'success') { throw 'Unexpected build' }
+          Write-Output "Candidate $($run.head_sha)"
+          gh run download $env:BUILD_RUN -n DeskMagnet-windows-amd64 -D candidate
+      - name: Verify, install, soak, restart and uninstall
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/test-release.ps1
