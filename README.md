@@ -6,14 +6,16 @@
 
 用一个快捷键打开 Windows 桌面。把常用软件置顶，给文件夹贴上颜色和简称，或者直接输入拼音首字母找文件。分类和置顶只改变面板里的显示方式，原文件留在原处。
 
+**Windows x64 · v1.0.0**　[下载安装包](https://github.com/Rendegou/DeskMagnet/releases/download/v1.0.0/deskmagnet-setup-1.0.0-amd64.exe)　·　[下载免安装 ZIP](https://github.com/Rendegou/DeskMagnet/releases/download/v1.0.0/DeskMagnet-1.0.0-windows-amd64.zip)　·　[SHA-256](https://github.com/Rendegou/DeskMagnet/releases/download/v1.0.0/SHA256SUMS.txt)　·　[发布验证记录](docs/release-1.0.0.md)
+
 ## 从下载到第一次搜索
 
-1. 在 [Windows build](https://github.com/Rendegou/DeskMagnet/actions/workflows/windows.yml) 选取 `main` 上成功的构建，登录 GitHub 后下载页面底部的 `DeskMagnet-windows-amd64`，解压外层压缩包。
-2. Windows x64 需要 WebView2 运行时。选择运行 `deskmagnet-setup-…-amd64.exe` 安装，或完整解压里面的 `DeskMagnet-…-windows-amd64.zip`，运行 `DeskMagnet.exe`。两个版本都在本机保存配置。
+1. 从上方选择一种下载方式，也可到 [Releases](https://github.com/Rendegou/DeskMagnet/releases) 查看版本说明。请确认系统已安装 WebView2 运行时。
+2. 安装版直接运行下载的 EXE。免安装版请完整解压 ZIP，再运行其中的 `DeskMagnet.exe`。两个版本共用当前用户的应用配置。
 3. 单击桌面空白处，按 **Alt + Space** 切换面板。默认只在桌面前台响应，设置中可改为全局。也可以从系统托盘唤起。
 4. 按 **/** 聚焦搜索。桌面有“微信”快捷方式时，输入 `wx` 试试。用 **↑ / ↓** 选择，**Enter** 打开。**Esc** 依次退出菜单、清空搜索、返回首页或收起面板。
 
-当前为试用构建，安装包和主程序未做代码签名。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 文件名` 与包内 `SHA256SUMS.txt` 核对下载内容。
+安装包和主程序未做代码签名。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 文件名` 与同一版本的 `SHA256SUMS.txt` 核对下载内容。
 
 ## 桌面和数据
 
