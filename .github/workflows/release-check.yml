@@ -6,6 +6,10 @@ on:
         description: Successful Windows build run ID on main
         type: string
         required: true
+      interaction_recheck:
+        description: Repeat the 200 transitions and file operations without the idle period
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -36,4 +40,5 @@ jobs:
         shell: pwsh
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          INTERACTION_RECHECK: ${{ inputs.interaction_recheck }}
         run: ./scripts/test-release.ps1

@@ -63,12 +63,34 @@ Measure-ProcessTree
 $second = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
 if (!$second.WaitForExit(15000) -or $second.ExitCode -ne 0) { throw 'Second instance did not exit cleanly' }
 Confirm-Process
+# MyGo panels are owned by a hidden window. Process.MainWindowHandle
+# excludes owned windows even while the panel is visible.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PanelProbe {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr hwnd);
+    public static bool Visible(int expected) {
+        IntPtr hwnd = FindWindow("MyGoWindow", "DeskMagnet");
+        uint pid;
+        if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out pid) == 0 || pid != expected)
+            throw new InvalidOperationException("Cannot identify the DeskMagnet panel");
+        return IsWindowVisible(hwnd);
+    }
+}
+'@
 $keys = New-Object -ComObject WScript.Shell
+Write-Output "Initial panel visible=$([PanelProbe]::Visible($app.Id)) mainHandle=$($app.MainWindowHandle)"
 $transitions = 0
 $nextSample = 0
 $changes = 0
 $baseline = (Get-Content -Raw "$settings/meta.json" | ConvertFrom-Json -AsHashtable).firstSeen.Count
-while ($clock.Elapsed.TotalSeconds -lt 600) {
+while ($transitions -lt 200 -or ($env:INTERACTION_RECHECK -ne 'true' -and $clock.Elapsed.TotalSeconds -lt 600)) {
     if ($changes -lt 20) {
         $scratch = Join-Path $desktop "dm-临时-$changes.txt"
         [IO.File]::WriteAllText($scratch,'temporary')
@@ -80,11 +102,17 @@ while ($clock.Elapsed.TotalSeconds -lt 600) {
     }
     if ($transitions -lt 200) {
         Confirm-Process
-        $before = $app.MainWindowHandle -ne 0
+        $before = [PanelProbe]::Visible($app.Id)
         $keys.SendKeys('{F12}')
-        Start-Sleep -Milliseconds 650
+        Start-Sleep -Milliseconds 350
         Confirm-Process
-        if (($app.MainWindowHandle -ne 0) -ne $before) { $transitions++ }
+        for ($retry = 0; $retry -lt 20 -and [PanelProbe]::Visible($app.Id) -eq $before; $retry++) {
+            Start-Sleep -Milliseconds 50
+        }
+        if ([PanelProbe]::Visible($app.Id) -eq $before) {
+            throw "F12 failed after $transitions transitions, previous visibility=$before"
+        }
+        $transitions++
     }
     if ($clock.Elapsed.TotalSeconds -ge $nextSample) {
         Measure-ProcessTree
