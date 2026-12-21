@@ -1,0 +1,1201 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"image"
+	"image/color"
+	"image/png"
+	"log"
+	"math"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo"
+
+	"deskmagnet/internal/config"
+	"deskmagnet/internal/desktop"
+	"deskmagnet/internal/hotkey"
+	"deskmagnet/internal/search"
+)
+
+// Typed events pushed from Go to the WebView frontend.
+var (
+	EventDesktopUpdated  = mygo.NewEvent[desktop.Snapshot]("desktop:updated")
+	EventPanelVisibility = mygo.NewEvent[bool]("panel:visibility")
+	EventThemeChanged    = mygo.NewEvent[ThemeState]("theme:changed")
+	EventSettingsChanged = mygo.NewEvent[config.Settings]("settings:changed")
+	EventToast           = mygo.NewEvent[string]("app:toast")
+	EventEditFolderStyle = mygo.NewEvent[string]("folder:edit-style")
+)
+
+// ThemeState describes both the user's selected mode and the currently active resolved palette.
+type ThemeState struct {
+	Mode     config.ThemeMode `json:"mode"`
+	Resolved string           `json:"resolved"` // "light" | "dark"
+}
+
+// BootstrapPayload delivers everything the frontend needs in a single IPC call on boot.
+type BootstrapPayload struct {
+	Snapshot      desktop.Snapshot `json:"snapshot"`
+	Settings      config.Settings  `json:"settings"`
+	Theme         ThemeState       `json:"theme"`
+	HotkeyActive  bool             `json:"hotkeyActive"`
+	HotkeyError   string           `json:"hotkeyError,omitempty"`
+	Platform      string           `json:"platform"`
+	AppVersion    string           `json:"appVersion"`
+	FolderColors  []ColorOption    `json:"folderColors"`
+}
+
+// ColorOption describes a matte folder palette option.
+type ColorOption struct {
+	Key   string `json:"key"`
+	Color string `json:"color"`
+	Dark  string `json:"dark"`
+}
+
+// SettingsResult returns the persisted settings plus live hotkey registration status.
+type SettingsResult struct {
+	Settings     config.Settings `json:"settings"`
+	Theme        ThemeState      `json:"theme"`
+	HotkeyActive bool            `json:"hotkeyActive"`
+	HotkeyError  string          `json:"hotkeyError,omitempty"`
+}
+
+// DeskApp coordinates the DeskMagnet window, tray, desktop watcher, search engine,
+// icon protocol handler, and Win32 hotkey hook.
+type DeskApp struct {
+	store  *config.Store
+	icons  *desktop.IconService
+	search *search.Engine
+
+	win     *mygo.Window
+	tray    *mygo.Tray
+	trayMnu *mygo.Menu
+	hk      *hotkey.Manager
+
+	snapMu      sync.RWMutex
+	snapshot    desktop.Snapshot
+	itemByID    map[string]desktop.DesktopItem
+	folderByID  map[string]desktop.FolderEntry
+	hotkeyError string
+
+	visMu            sync.Mutex
+	panelOpen        bool
+	hideTimer        *time.Timer
+	lastShowAt       time.Time
+	userMoved        bool
+	customX          int
+	customY          int
+	programmaticMove atomic.Bool
+
+	menuOpen        atomic.Int32
+	recordingHotkey atomic.Bool
+	quitting        atomic.Bool
+	sessionEnding   atomic.Bool
+	scanReady       chan struct{}
+	scanOnce        sync.Once
+
+	watchMu     sync.Mutex
+	watchCancel context.CancelFunc
+}
+
+// DeskService exposes clean typed RPC methods to the frontend via mygo.Bind.
+type DeskService struct {
+	app *DeskApp
+}
+
+func (s *DeskService) GetBootstrap() BootstrapPayload {
+	return s.app.bootstrapPayload()
+}
+
+func (s *DeskService) Refresh() (desktop.Snapshot, error) {
+	return s.app.rescanAndBroadcast(false)
+}
+
+func (s *DeskService) Search(view, category, query string) search.SearchResponse {
+	return s.app.search.Query(view, category, query)
+}
+
+func (s *DeskService) LaunchItem(id string) error {
+	return s.app.launchItem(id)
+}
+
+func (s *DeskService) OpenFolderInExplorer(id string) error {
+	return s.app.openFolderInExplorer(id)
+}
+
+func (s *DeskService) OpenSystem(kind string) error {
+	if err := desktop.OpenSystemItem(kind); err != nil {
+		return err
+	}
+	if s.app.store.Settings().CloseOnLaunch {
+		s.app.hidePanelAnimated()
+	}
+	return nil
+}
+
+func (s *DeskService) RunSystemAction(action string) error {
+	if err := desktop.RunSystemAction(action); err != nil {
+		return err
+	}
+	if s.app.store.Settings().CloseOnLaunch {
+		s.app.hidePanelAnimated()
+	}
+	return nil
+}
+
+func (s *DeskService) GetRecycleBinInfo() desktop.RecycleBinInfo {
+	return desktop.QueryRecycleBin()
+}
+
+func (s *DeskService) EmptyRecycleBin() (bool, error) {
+	info := desktop.QueryRecycleBin()
+	if info.Items <= 0 {
+		return false, nil
+	}
+	s.app.menuOpen.Add(1)
+	defer s.app.menuOpen.Add(-1)
+
+	res, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent:             s.app.win,
+		Type:               mygo.MessageWarning,
+		Message:            "永久清空回收站？",
+		Detail:             "回收站内当前共有待清理项目，清空后将无法恢复。",
+		Buttons:            []string{"取消", "清空回收站"},
+		DestructiveButtons: []int{1},
+	})
+	if err != nil || res.Button != 1 {
+		return false, nil
+	}
+	if err := desktop.EmptyRecycleBin(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *DeskService) RevealItem(id string) error {
+	path := s.app.lookupPath(id)
+	if path == "" {
+		return nil
+	}
+	if err := mygo.Shell.RevealItem(path); err != nil {
+		return err
+	}
+	if s.app.store.Settings().CloseOnLaunch {
+		s.app.hidePanelAnimated()
+	}
+	return nil
+}
+
+func (s *DeskService) HidePanel() {
+	s.app.hidePanelAnimated()
+}
+
+func (s *DeskService) ResetPosition() {
+	s.app.resetWindowPosition()
+}
+
+func (s *DeskService) ShowContextMenu(ctx context.Context, id string, isFolder bool) {
+	s.app.showContextMenu(ctx, id, isFolder)
+}
+
+func (s *DeskService) UpdateSettings(next config.Settings) (SettingsResult, error) {
+	return s.app.updateSettings(next)
+}
+
+func (s *DeskService) SetHotkeyRecording(active bool) {
+	s.app.recordingHotkey.Store(active)
+	if s.app.hk != nil {
+		s.app.hk.SetSuspended(active)
+	}
+}
+
+func (s *DeskService) SetRailExpanded(expanded bool) error {
+	cfg := s.app.store.Settings()
+	if cfg.RailExpanded == expanded {
+		return nil
+	}
+	cfg.RailExpanded = expanded
+	return s.app.store.SaveSettings(cfg)
+}
+
+func (s *DeskService) DismissNewItems(ids []string) error {
+	if err := s.app.store.DismissNew(ids); err != nil {
+		return err
+	}
+	_, err := s.app.rescanAndBroadcast(true)
+	return err
+}
+
+func (s *DeskService) OrganizeNewItem(id, category string, pin bool) error {
+	if err := s.app.store.OrganizeItem(id, category, pin); err != nil {
+		return err
+	}
+	_, err := s.app.rescanAndBroadcast(true)
+	return err
+}
+
+func (s *DeskService) VisitFolder(id string) error {
+	if err := s.app.store.RecordLaunch(id); err != nil {
+		return err
+	}
+	_, err := s.app.rescanAndBroadcast(true)
+	return err
+}
+
+func (s *DeskService) SetFolderStyle(id, badge, color string) error {
+	if err := s.app.store.SetFolderStyle(id, badge, color); err != nil {
+		return err
+	}
+	_, err := s.app.rescanAndBroadcast(true)
+	return err
+}
+
+func (s *DeskService) TogglePin(id string) (bool, error) {
+	pinned, err := s.app.store.TogglePin(id)
+	if err != nil {
+		return false, err
+	}
+	_, err = s.app.rescanAndBroadcast(true)
+	return pinned, err
+}
+
+func (s *DeskService) SetItemCategory(id, cat string) error {
+	if err := s.app.store.SetCategory(id, cat); err != nil {
+		return err
+	}
+	_, err := s.app.rescanAndBroadcast(true)
+	return err
+}
+
+func (s *DeskService) CopyPath(id string) error {
+	path := s.app.lookupPath(id)
+	if path == "" {
+		return nil
+	}
+	mygo.Clipboard.WriteText(path)
+	return nil
+}
+
+func (s *DeskService) TrashItem(id string) (bool, error) {
+	path := s.app.lookupPath(id)
+	if path == "" {
+		return false, nil
+	}
+	name := filepath.Base(path)
+	s.app.menuOpen.Add(1)
+	defer s.app.menuOpen.Add(-1)
+
+	res, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent:             s.app.win,
+		Type:               mygo.MessageWarning,
+		Message:            "将“" + name + "”移至回收站？",
+		Detail:             "该操作会移动桌面上的原始文件到系统回收站，可随时从回收站还原。",
+		Buttons:            []string{"取消", "移至回收站"},
+		DestructiveButtons: []int{1},
+	})
+	if err != nil || res.Button != 1 {
+		return false, nil
+	}
+	if err := mygo.Shell.TrashItem(path); err != nil {
+		return false, err
+	}
+	_, _ = s.app.rescanAndBroadcast(true)
+	return true, nil
+}
+
+func (s *DeskService) Quit() {
+	mygo.App.Quit()
+}
+
+func main() {
+	mygo.App.SetName("DeskMagnet")
+	mygo.App.SetVersion("1.0.0")
+
+	if !mygo.App.RequestSingleInstanceLock() {
+		return
+	}
+
+	userDataDir, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		log.Fatalf("user data path: %v", err)
+	}
+	cacheDir, err := mygo.App.Path(mygo.PathCache)
+	if err != nil {
+		cacheDir = filepath.Join(userDataDir, "cache")
+	}
+
+	store, err := config.Open(userDataDir)
+	if err != nil {
+		log.Fatalf("open config: %v", err)
+	}
+
+	// Sync initial AutoStart state from OS truth on startup
+	cfg := store.Settings()
+	if osLogin := mygo.App.OpenAtLogin(); cfg.AutoStart != osLogin {
+		cfg.AutoStart = osLogin
+		_ = store.SaveSettings(cfg)
+	}
+
+	// Ultra-fast (<1ms) desktop icon hiding BEFORE App.Run() & WebView2 spin-up
+	// when the user has enabled HideDesktopIcons. First launch defaults to false (untouched).
+	if cfg.HideDesktopIcons {
+		_ = desktop.SetDesktopIconsHidden(true)
+	}
+
+	// Apply saved theme before creating any window to prevent flash
+	applyMyGoTheme(cfg.Theme)
+
+	iconSvc := desktop.NewIconService(filepath.Join(cacheDir, "icons"))
+	if u := iconSvc.BaseURL(); u != "" {
+		desktop.SetIconBaseURL(u)
+	}
+
+	app := &DeskApp{
+		store:      store,
+		icons:      iconSvc,
+		search:     search.NewEngine(),
+		itemByID:   map[string]desktop.DesktopItem{},
+		folderByID: map[string]desktop.FolderEntry{},
+		scanReady:  make(chan struct{}),
+	}
+
+	mygo.Protocol.Handle("icon", app.icons)
+	mygo.BindAs("Desk", &DeskService{app: app})
+
+	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+	mygo.App.OnWindowAllClosed(func() {})
+	mygo.App.OnSecondInstance(func([]string, string) {
+		app.showPanel()
+	})
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		app.quitting.Store(true)
+		if e != nil && e.SessionEnding {
+			app.sessionEnding.Store(true)
+		}
+	})
+	mygo.App.OnWillQuit(func(e *mygo.QuitEvent) {
+		if e != nil && e.SessionEnding {
+			app.sessionEnding.Store(true)
+		}
+		app.cleanup()
+	})
+
+	mygo.App.WhenReady(app.onReady)
+
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func (a *DeskApp) onReady() {
+	cfg := a.store.Settings()
+
+	// 1. Start hotkey hook IMMEDIATELY so hotkey responds within milliseconds of login
+	a.initHotkey(cfg)
+
+	// 2. Kick off concurrent Desktop scan in background (does not block window/tray spin-up)
+	go func() {
+		if _, err := a.rescanAndBroadcast(false); err != nil {
+			log.Printf("initial desktop scan: %v", err)
+		}
+		a.scanOnce.Do(func() { close(a.scanReady) })
+	}()
+
+	// 3. Create pre-warmed frameless transparent panel window (Hidden: true -> <16ms summon)
+	winW, winH := a.computeWindowSize(mygo.Screen.PrimaryDisplay())
+	a.win = mygo.NewWindow(mygo.WindowOptions{
+		Title:         "DeskMagnet",
+		URL:           "/",
+		Panel:         true,
+		Hidden:        true,
+		Frameless:     true,
+		Transparent:   true,
+		DisableShadow: true,
+		DisableResize: true,
+		SkipTaskbar:   true,
+		AlwaysOnTop:   true,
+		Width:         winW,
+		Height:        winH,
+	})
+
+	a.win.OnClose(func(e *mygo.CloseEvent) {
+		if e.Quitting || a.quitting.Load() {
+			return
+		}
+		e.PreventDefault()
+		a.hidePanelAnimated()
+	})
+
+	a.win.OnMove(func() {
+		if a.programmaticMove.Load() || !a.isPanelOpen() {
+			return
+		}
+		x, y := a.win.Position()
+		a.visMu.Lock()
+		a.userMoved = true
+		a.customX = x
+		a.customY = y
+		a.visMu.Unlock()
+	})
+
+	a.win.OnBlur(func() {
+		if !a.store.Settings().CloseOnBlur {
+			return
+		}
+		if a.menuOpen.Load() > 0 || a.recordingHotkey.Load() {
+			return
+		}
+		a.visMu.Lock()
+		recentlyShown := time.Since(a.lastShowAt) < 220*time.Millisecond
+		open := a.panelOpen
+		a.visMu.Unlock()
+		if !open || recentlyShown {
+			return
+		}
+		a.hidePanelAnimated()
+	})
+
+	// 4. Listen for OS theme changes when in ThemeSystem mode
+	mygo.Theme.OnUpdated(func() {
+		ts := a.currentThemeState()
+		if a.win != nil {
+			_ = EventThemeChanged.Emit(a.win, ts)
+		}
+	})
+
+	// 5. Start real-time Desktop file watcher
+	a.restartWatcher(cfg.IncludePublicDesktop)
+
+	// 6. Set up system tray icon & menu
+	a.setupTray()
+
+	// 7. Show immediately when launched manually by user; stay quiet in tray at OS login
+	if !mygo.App.WasOpenedAtLogin() {
+		a.win.OnReadyToShow(func() {
+			a.showPanel()
+		})
+	}
+}
+
+func (a *DeskApp) cleanup() {
+	a.watchMu.Lock()
+	if a.watchCancel != nil {
+		a.watchCancel()
+		a.watchCancel = nil
+	}
+	a.watchMu.Unlock()
+
+	if a.hk != nil {
+		a.hk.Stop()
+		a.hk = nil
+	}
+	if a.tray != nil {
+		a.tray.Destroy()
+		a.tray = nil
+	}
+	if a.icons != nil {
+		a.icons.Close()
+	}
+	// On explicit manual user exit, restore native Windows desktop icons immediately.
+	// On OS shutdown/restart (sessionEnding), preserve HideIcons=1 so next boot has
+	// zero desktop-icon flash from millisecond 0! (NSIS uninstall always restores too.)
+	if !a.sessionEnding.Load() {
+		desktop.RestoreDesktopIconsIfNeeded()
+	}
+}
+
+func (a *DeskApp) initHotkey(cfg config.Settings) {
+	hk, err := hotkey.Start(cfg.Hotkey, cfg.HotkeyScope, a.isPanelOpen, a.togglePanel)
+	if err != nil {
+		log.Printf("hotkey start %s: %v", cfg.Hotkey, err)
+		a.snapMu.Lock()
+		a.hotkeyError = err.Error()
+		a.snapMu.Unlock()
+		return
+	}
+	a.hk = hk
+	a.snapMu.Lock()
+	a.hotkeyError = ""
+	a.snapMu.Unlock()
+}
+
+func (a *DeskApp) isPanelOpen() bool {
+	a.visMu.Lock()
+	defer a.visMu.Unlock()
+	return a.panelOpen
+}
+
+func (a *DeskApp) togglePanel() {
+	if a.isPanelOpen() {
+		a.hidePanelAnimated()
+	} else {
+		a.showPanel()
+	}
+}
+
+// computeWindowSize enforces a strict 16:10 island proportion with even (multiple-of-2) DIPs,
+// adapting cleanly to any monitor resolution or Windows DPI scaling.
+func (a *DeskApp) computeWindowSize(d mygo.Display) (int, int) {
+	// Shadow-free crisp floating island with a tight 8px breathing margin on all sides.
+	const (
+		targetIslandW = 896
+		targetIslandH = 560
+		padX          = 16
+		padY          = 16
+	)
+	islandW := targetIslandW
+	islandH := targetIslandH
+
+	maxW := int(float64(d.WorkArea.Width)*0.92) - padX
+	maxH := int(float64(d.WorkArea.Height)*0.86) - padY
+
+	if maxW > 0 && maxH > 0 {
+		scale := 1.0
+		if maxW < islandW {
+			scale = min(scale, float64(maxW)/float64(islandW))
+		}
+		if maxH < islandH {
+			scale = min(scale, float64(maxH)/float64(islandH))
+		}
+		if scale < 1.0 {
+			scale = max(scale, 0.72)
+			islandW = evenFloor(float64(islandW) * scale)
+			islandH = evenFloor(float64(islandH) * scale)
+		}
+	}
+
+	return islandW + padX, islandH + padY
+}
+
+func evenFloor(v float64) int {
+	n := int(math.Floor(v))
+	if n%2 != 0 {
+		n--
+	}
+	return n
+}
+
+func (a *DeskApp) showPanel() {
+	if a.win == nil {
+		return
+	}
+	a.visMu.Lock()
+	if a.hideTimer != nil {
+		a.hideTimer.Stop()
+		a.hideTimer = nil
+	}
+	a.panelOpen = true
+	a.lastShowAt = time.Now()
+	moved := a.userMoved
+	cx, cy := a.customX, a.customY
+	a.visMu.Unlock()
+
+	d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
+	winW, winH := a.computeWindowSize(d)
+	a.programmaticMove.Store(true)
+	a.win.SetSize(winW, winH)
+	if moved {
+		a.win.SetPosition(cx, cy)
+	} else {
+		x := d.WorkArea.X + (d.WorkArea.Width-winW)/2
+		y := d.WorkArea.Y + 4
+		a.win.SetPosition(x, y)
+	}
+	a.programmaticMove.Store(false)
+
+	a.win.Show()
+	a.win.Focus()
+	_ = EventPanelVisibility.Emit(a.win, true)
+}
+
+func (a *DeskApp) resetWindowPosition() {
+	if a.win == nil {
+		return
+	}
+	a.visMu.Lock()
+	a.userMoved = false
+	a.visMu.Unlock()
+
+	d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
+	winW, winH := a.computeWindowSize(d)
+	a.programmaticMove.Store(true)
+	a.win.SetSize(winW, winH)
+	a.win.SetPosition(d.WorkArea.X+(d.WorkArea.Width-winW)/2, d.WorkArea.Y+4)
+	a.programmaticMove.Store(false)
+	_ = EventToast.Emit(a.win, "已重置到顶部居中位置")
+}
+
+func (a *DeskApp) hidePanelAnimated() {
+	if a.win == nil {
+		return
+	}
+	a.visMu.Lock()
+	if !a.panelOpen {
+		a.visMu.Unlock()
+		return
+	}
+	a.panelOpen = false
+	if a.hideTimer != nil {
+		a.hideTimer.Stop()
+	}
+	_ = EventPanelVisibility.Emit(a.win, false)
+	a.hideTimer = time.AfterFunc(220*time.Millisecond, func() {
+		a.visMu.Lock()
+		stillClosed := !a.panelOpen
+		a.hideTimer = nil
+		a.visMu.Unlock()
+		if stillClosed && a.win != nil {
+			a.win.Hide()
+		}
+	})
+	a.visMu.Unlock()
+}
+
+func (a *DeskApp) rescanAndBroadcast(broadcast bool) (desktop.Snapshot, error) {
+	cfg := a.store.Settings()
+	snap, idToPath, err := desktop.Scan(a.store, cfg.IncludePublicDesktop)
+	if err != nil {
+		return desktop.Snapshot{}, err
+	}
+	snap.UpdatedAt = time.Now().UnixMilli()
+
+	itemsMap := make(map[string]desktop.DesktopItem, len(snap.Items)*2)
+	for _, it := range snap.Items {
+		itemsMap[it.ID] = it
+	}
+	foldersMap := make(map[string]desktop.FolderEntry, len(snap.Folders))
+	for _, f := range snap.Folders {
+		foldersMap[f.ID] = f
+		for _, child := range f.Files {
+			itemsMap[child.ID] = child
+		}
+	}
+
+	a.icons.UpdatePaths(idToPath)
+	a.search.Rebuild(snap)
+
+	a.snapMu.Lock()
+	a.snapshot = snap
+	a.itemByID = itemsMap
+	a.folderByID = foldersMap
+	a.snapMu.Unlock()
+
+	// Warm first page of pre-baked icons gently in the background for 0ms paint
+	go a.icons.Prewarm(snap.Items, string(cfg.IconStyle), a.currentThemeState().Resolved, 20)
+
+	if broadcast && a.win != nil {
+		_ = EventDesktopUpdated.Emit(a.win, snap)
+	}
+	return snap, nil
+}
+
+func (a *DeskApp) restartWatcher(includePublic bool) {
+	a.watchMu.Lock()
+	if a.watchCancel != nil {
+		a.watchCancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.watchCancel = cancel
+	a.watchMu.Unlock()
+
+	userDesktop, err := desktop.UserDesktopDir()
+	if err != nil {
+		return
+	}
+	desktop.WatchDesktop(ctx, userDesktop, includePublic, func() {
+		_, _ = a.rescanAndBroadcast(true)
+	})
+}
+
+func (a *DeskApp) bootstrapPayload() BootstrapPayload {
+	// Ensure initial concurrent Desktop scan has finished (~10ms) before returning snapshot
+	if a.scanReady != nil {
+		<-a.scanReady
+	}
+	a.snapMu.RLock()
+	snap := a.snapshot
+	hkErr := a.hotkeyError
+	a.snapMu.RUnlock()
+
+	palettes := desktop.PaletteKeys()
+	colors := make([]ColorOption, 0, len(palettes))
+	for _, p := range palettes {
+		colors = append(colors, ColorOption{Key: p.Key, Color: p.Color, Dark: p.Dark})
+	}
+
+	return BootstrapPayload{
+		Snapshot:     snap,
+		Settings:     a.store.Settings(),
+		Theme:        a.currentThemeState(),
+		HotkeyActive: a.hk != nil && hkErr == "",
+		HotkeyError:  hkErr,
+		Platform:     runtime.GOOS,
+		AppVersion:   mygo.App.Version(),
+		FolderColors: colors,
+	}
+}
+
+func (a *DeskApp) currentThemeState() ThemeState {
+	mode := a.store.Settings().Theme
+	resolved := "light"
+	switch mode {
+	case config.ThemeDark:
+		resolved = "dark"
+	case config.ThemeLight:
+		resolved = "light"
+	default:
+		if mygo.Theme.IsDark() {
+			resolved = "dark"
+		}
+	}
+	return ThemeState{Mode: mode, Resolved: resolved}
+}
+
+func applyMyGoTheme(mode config.ThemeMode) {
+	switch mode {
+	case config.ThemeLight:
+		mygo.Theme.SetSource(mygo.ThemeLight)
+	case config.ThemeDark:
+		mygo.Theme.SetSource(mygo.ThemeDark)
+	default:
+		mygo.Theme.SetSource(mygo.ThemeSystem)
+	}
+}
+
+func (a *DeskApp) lookupPath(id string) string {
+	a.snapMu.RLock()
+	defer a.snapMu.RUnlock()
+	if it, ok := a.itemByID[id]; ok {
+		return it.Path
+	}
+	if f, ok := a.folderByID[id]; ok {
+		return f.Path
+	}
+	return ""
+}
+
+func (a *DeskApp) launchItem(id string) error {
+	path := a.lookupPath(id)
+	if path == "" {
+		return nil
+	}
+	if err := desktop.ShellOpen(path); err != nil {
+		if err2 := mygo.Shell.OpenPath(path); err2 != nil {
+			return err
+		}
+	}
+	_ = a.store.RecordLaunch(id)
+	if a.store.Settings().CloseOnLaunch {
+		a.hidePanelAnimated()
+	}
+	// Refresh frecency rankings silently in background
+	go func() {
+		_, _ = a.rescanAndBroadcast(true)
+	}()
+	return nil
+}
+
+func (a *DeskApp) openFolderInExplorer(id string) error {
+	a.snapMu.RLock()
+	f, ok := a.folderByID[id]
+	a.snapMu.RUnlock()
+	if !ok {
+		return nil
+	}
+	if err := desktop.ShellOpen(f.Path); err != nil {
+		return err
+	}
+	_ = a.store.RecordLaunch(id)
+	if a.store.Settings().CloseOnLaunch {
+		a.hidePanelAnimated()
+	}
+	return nil
+}
+
+func (a *DeskApp) updateSettings(next config.Settings) (SettingsResult, error) {
+	prev := a.store.Settings()
+
+	// Validate & update hotkey first so invalid shortcuts reject cleanly
+	var hkErr string
+	if parsed, err := hotkey.Parse(next.Hotkey); err != nil {
+		return SettingsResult{}, err
+	} else {
+		next.Hotkey = parsed.Raw
+		if a.hk != nil {
+			if err := a.hk.Update(next.Hotkey, next.HotkeyScope); err != nil {
+				hkErr = err.Error()
+			}
+		} else {
+			a.initHotkey(next)
+		}
+	}
+
+	// Sync Windows startup registry entry
+	if next.AutoStart != prev.AutoStart {
+		if err := mygo.App.SetOpenAtLogin(next.AutoStart); err != nil {
+			log.Printf("SetOpenAtLogin: %v", err)
+			next.AutoStart = mygo.App.OpenAtLogin()
+		}
+	}
+
+	// Sync HideDesktopIcons (reversible!)
+	if next.HideDesktopIcons != prev.HideDesktopIcons {
+		_ = desktop.SetDesktopIconsHidden(next.HideDesktopIcons)
+	}
+
+	// Save settings atomically
+	if err := a.store.SaveSettings(next); err != nil {
+		return SettingsResult{}, err
+	}
+
+	// Sync theme
+	if next.Theme != prev.Theme {
+		applyMyGoTheme(next.Theme)
+	}
+	ts := a.currentThemeState()
+
+	// Refresh desktop index & watcher if public desktop inclusion toggled
+	if next.IncludePublicDesktop != prev.IncludePublicDesktop {
+		a.restartWatcher(next.IncludePublicDesktop)
+		go func() {
+			_, _ = a.rescanAndBroadcast(true)
+		}()
+	}
+
+	a.snapMu.Lock()
+	a.hotkeyError = hkErr
+	a.snapMu.Unlock()
+
+	a.syncTrayState(next)
+
+	if a.win != nil {
+		_ = EventThemeChanged.Emit(a.win, ts)
+		_ = EventSettingsChanged.Emit(a.win, next)
+	}
+
+	return SettingsResult{
+		Settings:     next,
+		Theme:        ts,
+		HotkeyActive: a.hk != nil && hkErr == "",
+		HotkeyError:  hkErr,
+	}, nil
+}
+
+func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool) {
+	a.snapMu.RLock()
+	item, hasItem := a.itemByID[id]
+	folder, hasFolder := a.folderByID[id]
+	a.snapMu.RUnlock()
+
+	var targetPath, targetName string
+	var isPinned bool
+	if isFolder && hasFolder {
+		targetPath = folder.Path
+		targetName = folder.Name
+		isPinned = folder.Pinned
+	} else if hasItem {
+		targetPath = item.Path
+		targetName = item.Name
+		isPinned = item.Pinned
+	} else {
+		return
+	}
+
+	pinLabel := "置顶磁贴"
+	if isPinned {
+		pinLabel = "取消置顶"
+	}
+
+	menuItems := []*mygo.MenuItem{
+		{
+			Label: "打开",
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				go func() {
+					if isFolder {
+						_ = a.openFolderInExplorer(id)
+					} else {
+						_ = a.launchItem(id)
+					}
+				}()
+			},
+		},
+		{
+			Label: "在资源管理器中定位",
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				go func() {
+					_ = mygo.Shell.RevealItem(targetPath)
+					if a.store.Settings().CloseOnLaunch {
+						a.hidePanelAnimated()
+					}
+				}()
+			},
+		},
+		mygo.Separator(),
+		{
+			Label: pinLabel,
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				go func() {
+					pinned, _ := a.store.TogglePin(id)
+					_, _ = a.rescanAndBroadcast(true)
+					if a.win != nil {
+						if pinned {
+							_ = EventToast.Emit(a.win, "已置顶 · "+targetName)
+						} else {
+							_ = EventToast.Emit(a.win, "已取消置顶 · "+targetName)
+						}
+					}
+				}()
+			},
+		},
+	}
+
+	if isFolder {
+		menuItems = append(menuItems, &mygo.MenuItem{
+			Label: "自定义贴纸 / 简称与颜色…",
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				if a.win != nil {
+					_ = EventEditFolderStyle.Emit(a.win, id)
+				}
+			},
+		})
+		colorNames := map[string]string{
+			"coral": "珊瑚红", "blue": "晴空蓝", "amber": "琥珀黄", "emerald": "翡翠绿",
+			"slate": "石板灰", "violet": "紫罗兰", "sky": "天青蓝", "rose": "玫瑰粉",
+		}
+		var colorSub []*mygo.MenuItem
+		for _, p := range desktop.PaletteKeys() {
+			pal := p
+			colorSub = append(colorSub, &mygo.MenuItem{
+				Label:   colorNames[pal.Key],
+				Type:    mygo.MenuItemRadio,
+				Checked: folder.Color == pal.Color,
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					go func() {
+						_ = a.store.SetFolderColor(id, pal.Key)
+						_, _ = a.rescanAndBroadcast(true)
+					}()
+				},
+			})
+		}
+		menuItems = append(menuItems, &mygo.MenuItem{
+			Label:   "文件夹磁贴颜色",
+			Submenu: colorSub,
+		})
+	} else {
+		cats := []struct{ id, label string }{
+			{"dev", "开发"},
+			{"ai", "AI"},
+			{"daily", "日常"},
+			{"game", "游戏"},
+			{"file", "文件"},
+			{"auto", "恢复自动分类"},
+		}
+		var catSub []*mygo.MenuItem
+		for _, c := range cats {
+			cat := c
+			catSub = append(catSub, &mygo.MenuItem{
+				Label:   cat.label,
+				Type:    mygo.MenuItemRadio,
+				Checked: item.Category == cat.id,
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					go func() {
+						_ = a.store.SetCategory(id, cat.id)
+						_, _ = a.rescanAndBroadcast(true)
+						if a.win != nil {
+							_ = EventToast.Emit(a.win, "已分类至 · "+cat.label)
+						}
+					}()
+				},
+			})
+		}
+		menuItems = append(menuItems, &mygo.MenuItem{
+			Label:   "归类到",
+			Submenu: catSub,
+		})
+	}
+
+	menuItems = append(menuItems,
+		mygo.Separator(),
+		&mygo.MenuItem{
+			Label: "复制完整路径",
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				mygo.Clipboard.WriteText(targetPath)
+				if a.win != nil {
+					_ = EventToast.Emit(a.win, "已复制路径")
+				}
+			},
+		},
+		&mygo.MenuItem{
+			Label: "移至回收站…",
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				go func() {
+					a.menuOpen.Add(1)
+					defer a.menuOpen.Add(-1)
+					res, err := mygo.Dialog.Message(mygo.MessageOptions{
+						Parent:             a.win,
+						Type:               mygo.MessageWarning,
+						Message:            "将“" + targetName + "”移至回收站？",
+						Detail:             "该操作会移动桌面上的原始文件到系统回收站，可随时从回收站还原。",
+						Buttons:            []string{"取消", "移至回收站"},
+						DestructiveButtons: []int{1},
+					})
+					if err != nil || res.Button != 1 {
+						return
+					}
+					if err := mygo.Shell.TrashItem(targetPath); err != nil {
+						if a.win != nil {
+							_ = EventToast.Emit(a.win, "移除失败 · "+err.Error())
+						}
+						return
+					}
+					_, _ = a.rescanAndBroadcast(true)
+					if a.win != nil {
+						_ = EventToast.Emit(a.win, "已移至回收站 · "+targetName)
+					}
+				}()
+			},
+		},
+	)
+
+	a.menuOpen.Add(1)
+	defer a.menuOpen.Add(-1)
+
+	win := mygo.CallerWindow(ctx)
+	if win == nil {
+		win = a.win
+	}
+	mygo.NewMenu(menuItems).Popup(win)
+}
+
+func (a *DeskApp) setupTray() {
+	tray, err := mygo.NewTray(mygo.TrayOptions{
+		ID:      "deskmagnet-tray",
+		Icon:    generateTrayIconPNG(),
+		ToolTip: "DeskMagnet · 顶浮岛桌面管理器",
+	})
+	if err != nil {
+		log.Printf("tray init: %v", err)
+		return
+	}
+	a.tray = tray
+
+	cfg := a.store.Settings()
+	menu := mygo.NewMenu([]*mygo.MenuItem{
+		{
+			ID:      "toggle",
+			Label:   "唤起 / 收起浮岛 (" + cfg.Hotkey + ")",
+			Click:   func(*mygo.MenuItem, *mygo.Window) { a.togglePanel() },
+		},
+		{
+			Label: "刷新桌面索引",
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				go func() {
+					_, _ = a.rescanAndBroadcast(true)
+				}()
+			},
+		},
+		mygo.Separator(),
+		{
+			ID:      "autostart",
+			Label:   "开机自启动",
+			Type:    mygo.MenuItemCheckbox,
+			Checked: cfg.AutoStart,
+			Click: func(it *mygo.MenuItem, _ *mygo.Window) {
+				go func() {
+					c := a.store.Settings()
+					c.AutoStart = it.Checked
+					_, _ = a.updateSettings(c)
+				}()
+			},
+		},
+		{
+			ID:      "hideicons",
+			Label:   "隐藏系统桌面图标",
+			Type:    mygo.MenuItemCheckbox,
+			Checked: cfg.HideDesktopIcons,
+			Click: func(it *mygo.MenuItem, _ *mygo.Window) {
+				go func() {
+					c := a.store.Settings()
+					c.HideDesktopIcons = it.Checked
+					_, _ = a.updateSettings(c)
+				}()
+			},
+		},
+		mygo.Separator(),
+		{
+			Label: "退出 DeskMagnet",
+			Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() },
+		},
+	})
+	a.trayMnu = menu
+	a.tray.SetMenu(menu)
+}
+
+func (a *DeskApp) syncTrayState(cfg config.Settings) {
+	if a.trayMnu == nil {
+		return
+	}
+	if it := a.trayMnu.ItemByID("toggle"); it != nil {
+		it.SetLabel("唤起 / 收起浮岛 (" + cfg.Hotkey + ")")
+	}
+	if it := a.trayMnu.ItemByID("autostart"); it != nil {
+		it.SetChecked(cfg.AutoStart)
+	}
+	if it := a.trayMnu.ItemByID("hideicons"); it != nil {
+		it.SetChecked(cfg.HideDesktopIcons)
+	}
+}
+
+// generateTrayIconPNG draws the signature 4-tile matte DeskMagnet emblem at 32x32 PNG.
+func generateTrayIconPNG() []byte {
+	const size = 32
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+
+	drawRoundedTile(img, 3, 3, 12, 12, 3.5, color.NRGBA{0xEF, 0x64, 0x61, 0xFF})
+	drawRoundedTile(img, 17, 3, 12, 12, 3.5, color.NRGBA{0x3B, 0x82, 0xF6, 0xFF})
+	drawRoundedTile(img, 3, 17, 12, 12, 3.5, color.NRGBA{0xF5, 0x9E, 0x0B, 0xFF})
+	drawRoundedTile(img, 17, 17, 12, 12, 3.5, color.NRGBA{0x10, 0xB9, 0x81, 0xFF})
+
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
+func drawRoundedTile(img *image.NRGBA, x0, y0, w, h int, r float64, c color.NRGBA) {
+	for y := y0; y < y0+h; y++ {
+		for x := x0; x < x0+w; x++ {
+			fx := float64(x - x0)
+			fy := float64(y - y0)
+			fw := float64(w - 1)
+			fh := float64(h - 1)
+
+			dx := 0.0
+			if fx < r {
+				dx = r - fx
+			} else if fx > fw-r {
+				dx = fx - (fw - r)
+			}
+			dy := 0.0
+			if fy < r {
+				dy = r - fy
+			} else if fy > fh-r {
+				dy = fy - (fh - r)
+			}
+			dist := math.Hypot(dx, dy)
+			if dist <= r+0.5 {
+				alpha := 1.0
+				if dist > r-0.5 {
+					alpha = math.Max(0, math.Min(1, r+0.5-dist))
+				}
+				px := c
+				px.A = uint8(float64(c.A) * alpha)
+				img.SetNRGBA(x, y, px)
+			}
+		}
+	}
+}

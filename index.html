@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DeskMagnet</title>
+</head>
+<body>
+  <!-- 共享 SVG 欧美立体冰箱贴模切滤镜（纯白厚边 + 3D 软胶底边厚度 + 柔和实体投影） -->
+  <svg width="0" height="0" class="svg-defs" aria-hidden="true">
+    <defs>
+      <filter id="magnet-diecut" x="-28%" y="-26%" width="156%" height="164%" color-interpolation-filters="sRGB">
+        <feMorphology in="SourceAlpha" operator="dilate" radius="2.828" result="expanded" />
+        <feFlood flood-color="#FFFFFF" result="whiteFill" />
+        <feComposite in="whiteFill" in2="expanded" operator="in" result="whiteSticker" />
+        <feOffset in="expanded" dx="0" dy="2.828" result="bevelShape" />
+        <feFlood id="bevelFlood" flood-color="#CDD4DF" result="bevelColor" />
+        <feComposite in="bevelColor" in2="bevelShape" operator="in" result="bevelLayer" />
+        <feDropShadow dx="0" dy="5.656" stdDeviation="2.828" flood-color="#141820" flood-opacity="0.16" in="bevelLayer" result="shadowedBevel" />
+        <feMerge>
+          <feMergeNode in="shadowedBevel" />
+          <feMergeNode in="whiteSticker" />
+          <feMergeNode in="SourceGraphic" />
+        </feMerge>
+      </filter>
+    </defs>
+  </svg>
+
+  <div id="backdrop" class="window-canvas">
+    <section id="islandShell" class="island-shell" aria-label="DeskMagnet 顶浮岛展示器">
+      <!-- 左侧极细磁轨 (76px <-> 236px) -->
+      <aside class="rail-wrap" aria-label="高频文件夹与系统常驻磁轨">
+        <div class="rail-top">
+          <button id="railToggleBtn" class="rail-toggle-btn" title="展开 / 收起磁轨 (Tab)">
+            <span class="rail-toggle-icon" id="railToggleIcon"></span>
+            <span class="rail-brand-label">高频目录 · Tab</span>
+          </button>
+        </div>
+
+        <!-- 全部桌面 + 无滚动分页高频文件夹 -->
+        <nav id="railNav" class="rail-nav" aria-label="桌面目录">
+          <div id="railActivePill" class="rail-active-pill" aria-hidden="true"></div>
+          <div id="railHomeSlot" class="rail-home-slot"></div>
+          <div id="railFolderViewport" class="rail-folder-viewport">
+            <div id="railFolderList" class="rail-folder-list"></div>
+          </div>
+          <div id="railPager" class="rail-pager" hidden></div>
+        </nav>
+
+        <!-- 底部常驻系统三件套 + 设置 -->
+        <div id="railSystem" class="rail-system"></div>
+
+        <!-- 磁轨边缘哑光把手 -->
+        <div id="railEdgeHandle" class="rail-edge-handle" title="点击展开 / 收起磁轨">
+          <div class="rail-edge-pill"></div>
+        </div>
+      </aside>
+
+      <!-- 方案 4 · 文件夹贴纸自定义弹层（Emoji / 2 字简称 + 特色色盘 + 置顶） -->
+      <div id="folderCustomizer" class="customizer-pop" hidden></div>
+
+      <!-- DeskMagnet 原生风格哑光右键菜单（内置 3D 搪瓷冰箱贴色盘与快捷归类） -->
+      <div id="contextMenu" class="ctx-menu" hidden></div>
+
+      <!-- 右侧主舞台（严格零滚动条） -->
+      <main class="main-stage">
+        <header id="stageHeader" class="stage-header"></header>
+        <div id="stageBody" class="stage-body">
+          <div id="inboxDrawer" class="inbox-drawer" hidden></div>
+          <div id="gridViewport" class="grid-viewport">
+            <div id="magnetGrid" class="magnet-grid"></div>
+          </div>
+          <footer id="stageFooter" class="stage-footer"></footer>
+        </div>
+        <div id="settingsStage" class="settings-stage" hidden></div>
+      </main>
+    </section>
+  </div>
+
+  <!-- 收起态右侧悬浮提示气泡 -->
+  <div id="railTooltip" class="rail-tooltip" role="tooltip"></div>
+
+  <!-- 底部极简反馈 Toast -->
+  <div id="toastPill" class="toast-pill" aria-live="polite"></div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

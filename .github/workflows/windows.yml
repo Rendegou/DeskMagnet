@@ -1,0 +1,58 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm install --global (Get-Content -Raw package.json | ConvertFrom-Json).packageManager
+          pnpm install --frozen-lockfile
+          go mod download
+          go mod verify
+      - name: Test Windows packages
+        run: go test -count=1 ./...
+      - name: Check generated bindings
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm run generate
+          git diff --exit-code -- src/mygo.ts
+      - name: Type-check and build executable and NSIS installer
+        run: pnpm run build
+      - name: Package and checksum
+        run: ./scripts/package-windows.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: DeskMagnet-windows-amd64
+          path: |
+            artifacts/*.zip
+            artifacts/*.exe
+            artifacts/SHA256SUMS.txt
+          compression-level: 0
+          if-no-files-found: error

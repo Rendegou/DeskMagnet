@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.png binary
+*.nsh text eol=crlf
+src/mygo.ts linguist-generated=true

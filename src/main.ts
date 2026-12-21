@@ -1,0 +1,2168 @@
+import "./styles/main.css";
+import { deskApi } from "./api";
+import {
+  HOME_ICON,
+  SYS_ICONS,
+  kubaiIcon,
+  makeFileMagnet,
+  makeFolderMagnet,
+  makeNativeMagnetIcon,
+} from "./icons";
+import type {
+  DesktopItem,
+  DesktopSnapshot,
+  FolderEntry,
+  HotkeyScope,
+  IconStyle,
+  SearchResult,
+  Settings,
+  ThemeMode,
+  ThemeState,
+} from "./types";
+
+const PAGE_SIZE_FULL = 20; // 5 cols x 4 rows — strictly zero scrollbars
+const PAGE_SIZE_INBOX = 15; // 5 cols x 3 rows when Plan B Inbox drawer is open — strictly zero scrollbars
+const RAIL_FOLDERS_PER_PAGE = 4; // 88px short-label rail: Home + 4 folders + pager + system dock -> zero scrollbars
+
+const CUSTOMIZER_EMOJIS = [
+  "⭐", "💼", "🎓", "⚙️", "🗑️",
+  "📚", "🚀", "🎮", "🔥", "💎",
+  "📁", "🎨", "📊", "📝", "✨",
+];
+
+const FOLDER_PALETTE = [
+  { key: "coral", name: "珊瑚红", color: "#EF6461", dark: "#C84340" },
+  { key: "terracotta", name: "赤陶橙", color: "#E07A5F", dark: "#BA5A41" },
+  { key: "amber", name: "琥珀金", color: "#F59E0B", dark: "#D97706" },
+  { key: "sage", name: "鼠尾草", color: "#52B788", dark: "#3B946B" },
+  { key: "emerald", name: "翡翠绿", color: "#10B981", dark: "#059669" },
+  { key: "sky", name: "天青蓝", color: "#0EA5E9", dark: "#0284C7" },
+  { key: "blue", name: "晴空蓝", color: "#3B82F6", dark: "#2563EB" },
+  { key: "indigo", name: "靛蓝", color: "#6366F1", dark: "#4F46E5" },
+  { key: "violet", name: "紫罗兰", color: "#8B5CF6", dark: "#7C3AED" },
+  { key: "rose", name: "蔷薇粉", color: "#EC4899", dark: "#DB2777" },
+  { key: "sand", name: "暖沙棕", color: "#C2A878", dark: "#9E8457" },
+  { key: "slate", name: "石板灰", color: "#64748B", dark: "#475569" },
+];
+
+function matteHexFromHue(hue: number): string {
+  // Calibrated matte architectural tone (S=64%, L=54%) so custom hues match DeskMagnet aesthetic
+  const s = 0.64;
+  const l = 0.54;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = l - c / 2;
+  let r = 0, g = 0, b = 0;
+  if (hue < 60) { r = c; g = x; }
+  else if (hue < 120) { r = x; g = c; }
+  else if (hue < 180) { g = c; b = x; }
+  else if (hue < 240) { g = x; b = c; }
+  else if (hue < 300) { r = x; b = c; }
+  else { r = c; b = x; }
+  const toHex = (v: number) => Math.round((v + m) * 255).toString(16).padStart(2, "0");
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`.toUpperCase();
+}
+
+function hueFromHex(hex: string): number {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex.trim());
+  if (!m) return 210;
+  const r = parseInt(m[1], 16) / 255;
+  const g = parseInt(m[2], 16) / 255;
+  const b = parseInt(m[3], 16) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  const d = mx - mn;
+  if (d === 0) return 210;
+  let h = 0;
+  if (mx === r) h = ((g - b) / d) % 6;
+  else if (mx === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return Math.round((h * 60 + 360) % 360);
+}
+
+const INBOX_CATEGORIES = [
+  { id: "dev", label: "开发" },
+  { id: "ai", label: "AI" },
+  { id: "daily", label: "日常" },
+  { id: "game", label: "游戏" },
+  { id: "file", label: "文件" },
+] as const;
+
+const CATEGORIES = [
+  { id: "all", label: "全部" },
+  { id: "dev", label: "开发" },
+  { id: "ai", label: "AI" },
+  { id: "daily", label: "日常" },
+  { id: "game", label: "游戏" },
+  { id: "file", label: "文件" },
+  { id: "folder", label: "文件夹" },
+] as const;
+
+const SYSTEM_ITEMS = [
+  { id: "pc" as const, name: "此电脑", icon: SYS_ICONS.pc },
+  { id: "explorer" as const, name: "资源管理器", icon: SYS_ICONS.explorer },
+  { id: "recycle" as const, name: "回收站", icon: SYS_ICONS.recycle },
+];
+
+const HOTKEY_PRESETS = ["Alt+Space", "Ctrl+K", "Alt+Q", "F1"];
+
+interface AppState {
+  isOpen: boolean;
+  railExpanded: boolean;
+  railPage: number;
+  activeView: string; // "all" | folder.id | "__settings__"
+  settingsTab: "general" | "appearance";
+  category: string;
+  query: string;
+  page: number;
+  selectedIdx: number;
+  recordingHotkey: boolean;
+  inboxOpen: boolean;
+  inboxIdx: number;
+  editingFolderId: string | null;
+
+  snapshot: DesktopSnapshot;
+  results: SearchResult[];
+  settings: Settings;
+  theme: ThemeState;
+  hotkeyError: string;
+  appVersion: string;
+}
+
+const state: AppState = {
+  isOpen: false,
+  railExpanded: false,
+  railPage: 0,
+  activeView: "all",
+  settingsTab: "general",
+  category: "all",
+  query: "",
+  page: 0,
+  selectedIdx: 0,
+  recordingHotkey: false,
+  inboxOpen: false,
+  inboxIdx: 0,
+  editingFolderId: null,
+
+  snapshot: {
+    desktopPath: "",
+    items: [],
+    folders: [],
+    totalCount: 0,
+    updatedAt: 0,
+  },
+  results: [],
+  settings: {
+    hotkey: "Alt+Space",
+    hotkeyScope: "desktop_only",
+    autoStart: false,
+    theme: "system",
+    iconStyle: "magnet",
+    hideDesktopIcons: false,
+    closeOnLaunch: true,
+    closeOnBlur: true,
+    includePublicDesktop: true,
+    railExpanded: false,
+  },
+  theme: { mode: "system", resolved: "light" },
+  hotkeyError: "",
+  appVersion: "1.0.0",
+};
+
+const dom = {
+  backdrop: document.getElementById("backdrop")!,
+  islandShell: document.getElementById("islandShell")!,
+  railToggleBtn: document.getElementById("railToggleBtn")!,
+  railToggleIcon: document.getElementById("railToggleIcon")!,
+  railEdgeHandle: document.getElementById("railEdgeHandle")!,
+  railNav: document.getElementById("railNav")!,
+  railActivePill: document.getElementById("railActivePill")!,
+  railHomeSlot: document.getElementById("railHomeSlot")!,
+  railFolderViewport: document.getElementById("railFolderViewport")!,
+  railFolderList: document.getElementById("railFolderList")!,
+  railPager: document.getElementById("railPager")!,
+  railSystem: document.getElementById("railSystem")!,
+  folderCustomizer: document.getElementById("folderCustomizer")!,
+  contextMenu: document.getElementById("contextMenu")!,
+  railTooltip: document.getElementById("railTooltip")!,
+  stageHeader: document.getElementById("stageHeader")!,
+  stageBody: document.getElementById("stageBody")!,
+  inboxDrawer: document.getElementById("inboxDrawer")!,
+  gridViewport: document.getElementById("gridViewport")!,
+  magnetGrid: document.getElementById("magnetGrid")!,
+  stageFooter: document.getElementById("stageFooter")!,
+  settingsStage: document.getElementById("settingsStage")!,
+  toastPill: document.getElementById("toastPill")!,
+  bevelFlood: document.getElementById("bevelFlood")!,
+};
+
+let searchSeq = 0;
+let toastTimer: number | null = null;
+let wheelLockUntil = 0;
+let railWheelLockUntil = 0;
+
+// =========================================================================
+// Theme & Toast
+// =========================================================================
+function applyTheme(ts: ThemeState) {
+  const changed = state.theme.resolved !== ts.resolved;
+  state.theme = ts;
+  document.documentElement.setAttribute("data-theme", ts.resolved);
+  dom.bevelFlood.setAttribute(
+    "flood-color",
+    ts.resolved === "light" ? "#CDD4DF" : "#2B303A"
+  );
+  if (changed && state.activeView !== "__settings__" && state.results.length > 0) {
+    renderGrid();
+    renderInboxDrawer();
+  }
+}
+
+function showToast(msg: string) {
+  dom.toastPill.textContent = msg;
+  dom.toastPill.classList.add("is-visible");
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    dom.toastPill.classList.remove("is-visible");
+  }, 2000);
+}
+
+// =========================================================================
+// Left Magnetic Rail (Zero-Scroll Paged Folder Dock)
+// =========================================================================
+function totalRailPages(): number {
+  return Math.max(1, Math.ceil(state.snapshot.folders.length / RAIL_FOLDERS_PER_PAGE));
+}
+
+function renderRail(slideDir: -1 | 0 | 1 = 0, useFlip = false) {
+  const prevRects = new Map<string, DOMRect>();
+  if (useFlip && slideDir === 0) {
+    dom.railFolderList.querySelectorAll<HTMLElement>(".rail-item[data-id]").forEach((el) => {
+      if (el.dataset.id) prevRects.set(el.dataset.id, el.getBoundingClientRect());
+    });
+  }
+
+  const maxPage = totalRailPages() - 1;
+  if (state.railPage > maxPage) state.railPage = maxPage;
+
+  // 1. Pinned Home slot
+  dom.railHomeSlot.innerHTML = "";
+  const homeBtn = createRailButton({
+    id: "all",
+    name: "全部桌面",
+    count: state.snapshot.items.length,
+    iconHtml: HOME_ICON,
+    idx: 0,
+    pinned: false,
+    launchCount: 0,
+    isFolder: false,
+  });
+  dom.railHomeSlot.appendChild(homeBtn);
+
+  // 2. Paged Folders (4 per page on 88px short-label rail -> zero scrollbar!)
+  const start = state.railPage * RAIL_FOLDERS_PER_PAGE;
+  const pageFolders = state.snapshot.folders.slice(start, start + RAIL_FOLDERS_PER_PAGE);
+
+  dom.railFolderList.innerHTML = "";
+  pageFolders.forEach((f, i) => {
+    const btn = createRailButton({
+      id: f.id,
+      name: f.name,
+      count: f.itemCount,
+      iconHtml: makeFolderMagnet(f.color, f.darkColor, f.stamp, 28, f.badge),
+      idx: i + 1,
+      pinned: f.pinned,
+      launchCount: f.launchCount,
+      isFolder: true,
+    });
+    dom.railFolderList.appendChild(btn);
+  });
+
+  if (slideDir !== 0) {
+    dom.railFolderList.animate(
+      [
+        { opacity: 0.25, transform: `translate3d(0, ${slideDir * 16}px, 0)` },
+        { opacity: 1, transform: "translate3d(0, 0, 0)" },
+      ],
+      { duration: 280, easing: "cubic-bezier(0.22, 1.1, 0.36, 1)" }
+    );
+  } else if (useFlip && prevRects.size > 0) {
+    // Plan 4: Smooth FLIP bubble-up animation when a folder rises in frecency
+    dom.railFolderList.querySelectorAll<HTMLElement>(".rail-item[data-id]").forEach((el) => {
+      const prev = el.dataset.id ? prevRects.get(el.dataset.id) : undefined;
+      if (!prev) return;
+      const next = el.getBoundingClientRect();
+      const dy = prev.top - next.top;
+      if (Math.abs(dy) > 1) {
+        el.animate(
+          [
+            { transform: `translate3d(0, ${dy}px, 0)` },
+            { transform: "translate3d(0, 0, 0)" },
+          ],
+          { duration: 400, easing: "cubic-bezier(0.22, 1.12, 0.36, 1)" }
+        );
+      }
+    });
+  }
+
+  // 3. Compact Rail Pager
+  const pages = totalRailPages();
+  if (pages > 1) {
+    dom.railPager.hidden = false;
+    dom.railPager.innerHTML = `
+      <button class="rail-page-btn" id="railPrevBtn" title="上一页文件夹" ${state.railPage === 0 ? "disabled" : ""}>
+        ${kubaiIcon("chevronUp", 14)}
+      </button>
+      <span class="rail-page-label">${state.railPage + 1}/${pages}</span>
+      <button class="rail-page-btn" id="railNextBtn" title="下一页文件夹" ${state.railPage >= pages - 1 ? "disabled" : ""}>
+        ${kubaiIcon("chevronDown", 14)}
+      </button>
+    `;
+    dom.railPager.querySelector("#railPrevBtn")?.addEventListener("click", () => changeRailPage(-1));
+    dom.railPager.querySelector("#railNextBtn")?.addEventListener("click", () => changeRailPage(1));
+  } else {
+    dom.railPager.hidden = true;
+    dom.railPager.innerHTML = "";
+  }
+
+  // 4. Bottom System Trio + Settings
+  renderRailSystem(pageFolders.length + 1);
+
+  requestAnimationFrame(updateRailActivePill);
+}
+
+function createRailButton(opts: {
+  id: string;
+  name: string;
+  count: number;
+  iconHtml: string;
+  idx: number;
+  pinned: boolean;
+  launchCount: number;
+  isFolder: boolean;
+}): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.className = `rail-item${state.activeView === opts.id ? " is-active" : ""}`;
+  btn.dataset.id = opts.id;
+  btn.style.setProperty("--i", String(opts.idx));
+  const freqHtml =
+    opts.isFolder && opts.launchCount > 0
+      ? `<span class="rail-freq-pill" title="已打开 ${opts.launchCount} 次">${opts.launchCount > 99 ? "99+" : opts.launchCount}</span>`
+      : "";
+  btn.innerHTML = `
+    <span class="rail-icon-slot">
+      ${opts.iconHtml}
+      ${opts.pinned ? '<span class="rail-pin-dot" aria-hidden="true"></span>' : ""}
+      ${freqHtml}
+    </span>
+    <span class="rail-short-cap">${escapeHtml(opts.name)}</span>
+    <span class="rail-item-meta">
+      <span class="rail-item-title">${escapeHtml(opts.name)}</span>
+      <span class="rail-item-badge">${opts.count}</span>
+    </span>
+  `;
+  btn.addEventListener("click", () => {
+    selectView(opts.id);
+    if (opts.isFolder) {
+      void deskApi.visitFolder(opts.id);
+    }
+  });
+  if (opts.isFolder) {
+    btn.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openContextMenu(e.clientX, e.clientY, opts.id, true);
+    });
+  }
+  bindTooltip(btn, opts.isFolder ? `${opts.name}（右键自定义贴纸）` : opts.name);
+  return btn;
+}
+
+function renderRailSystem(baseIndex: number) {
+  dom.railSystem.innerHTML = "";
+
+  SYSTEM_ITEMS.forEach((sys, idx) => {
+    const btn = document.createElement("button");
+    btn.className = "sys-btn";
+    btn.style.setProperty("--i", String(baseIndex + idx));
+    btn.innerHTML = `
+      <span class="rail-icon-slot">${sys.icon}</span>
+      <span class="rail-item-meta">
+        <span class="rail-item-title">${sys.name}</span>
+      </span>
+    `;
+    btn.addEventListener("click", () => {
+      showToast(`正在打开 · ${sys.name}`);
+      void deskApi.openSystem(sys.id);
+    });
+    btn.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void openSystemContextMenu(e.clientX, e.clientY, sys.id);
+    });
+    bindTooltip(btn, `${sys.name}（右键常用功能）`);
+    dom.railSystem.appendChild(btn);
+  });
+
+  // Settings entry (matching 3D white-border fridge-magnet gear sticker)
+  const settingsBtn = document.createElement("button");
+  settingsBtn.className = `sys-btn${state.activeView === "__settings__" ? " is-active" : ""}`;
+  settingsBtn.dataset.id = "__settings__";
+  settingsBtn.style.setProperty("--i", String(baseIndex + SYSTEM_ITEMS.length));
+  settingsBtn.innerHTML = `
+    <span class="rail-icon-slot">${SYS_ICONS.settings}</span>
+    <span class="rail-item-meta">
+      <span class="rail-item-title">偏好设置</span>
+    </span>
+  `;
+  settingsBtn.addEventListener("click", () => {
+    if (state.activeView === "__settings__") {
+      selectView("all");
+    } else {
+      selectView("__settings__");
+    }
+  });
+  bindTooltip(settingsBtn, "偏好设置");
+  dom.railSystem.appendChild(settingsBtn);
+}
+
+function changeRailPage(delta: -1 | 1) {
+  const next = state.railPage + delta;
+  const maxPage = totalRailPages() - 1;
+  if (next < 0 || next > maxPage) return;
+  state.railPage = next;
+  hideTooltip();
+  renderRail(delta);
+}
+
+function updateRailActivePill() {
+  const activeBtn = dom.railNav.querySelector<HTMLElement>(
+    `.rail-item[data-id="${CSS.escape(state.activeView)}"]`
+  );
+  dom.railNav.querySelectorAll(".rail-item").forEach((el) => {
+    el.classList.toggle("is-active", el === activeBtn);
+  });
+  dom.railSystem.querySelectorAll(".sys-btn").forEach((el) => {
+    el.classList.toggle(
+      "is-active",
+      (el as HTMLElement).dataset.id === state.activeView
+    );
+  });
+
+  if (!activeBtn) {
+    dom.railActivePill.classList.add("is-hidden");
+    return;
+  }
+  const navRect = dom.railNav.getBoundingClientRect();
+  const btnRect = activeBtn.getBoundingClientRect();
+  const offsetY = btnRect.top - navRect.top;
+  dom.railActivePill.classList.remove("is-hidden");
+  dom.railActivePill.style.transform = `translate3d(0, ${Math.round(offsetY)}px, 0)`;
+  dom.railActivePill.style.height = `${Math.round(btnRect.height)}px`;
+}
+
+function bindTooltip(el: HTMLElement, text: string) {
+  el.addEventListener("mouseenter", () => {
+    if (state.railExpanded || !state.isOpen) return;
+    const rect = el.getBoundingClientRect();
+    dom.railTooltip.textContent = text;
+    dom.railTooltip.style.left = `${Math.round(rect.right + 12)}px`;
+    dom.railTooltip.style.top = `${Math.round(rect.top + rect.height / 2)}px`;
+    dom.railTooltip.classList.add("is-visible");
+  });
+  el.addEventListener("mouseleave", hideTooltip);
+}
+
+function hideTooltip() {
+  dom.railTooltip.classList.remove("is-visible");
+}
+
+function toggleRail(force?: boolean, persist = true) {
+  state.railExpanded = typeof force === "boolean" ? force : !state.railExpanded;
+  dom.islandShell.classList.toggle("rail-expanded", state.railExpanded);
+  if (state.railExpanded) hideTooltip();
+  requestAnimationFrame(updateRailActivePill);
+  if (persist) {
+    void deskApi.setRailExpanded(state.railExpanded);
+  }
+}
+
+function renderEnamelPaletteMarkup(activeKey: string, activeHex: string): string {
+  const matched = FOLDER_PALETTE.find(
+    (p) => p.key === activeKey || p.color.toUpperCase() === activeHex.toUpperCase()
+  );
+  const label = matched ? matched.name : activeHex.toUpperCase();
+  const hueVal = hueFromHex(activeHex);
+
+  return `
+    <div class="ctx-section-head">
+      <span>冰箱贴色盘</span>
+      <span class="ctx-color-name" data-color-preview-name>${escapeHtml(label)}</span>
+    </div>
+    <div class="enamel-palette">
+      ${FOLDER_PALETTE.map((p) => {
+        const isActive =
+          activeKey === p.key || p.color.toUpperCase() === activeHex.toUpperCase();
+        return `<button class="enamel-chip${isActive ? " is-active" : ""}"
+          data-enamel-key="${p.key}"
+          data-enamel-name="${p.name}"
+          style="--chip-bg:${p.color};--chip-dark:${p.dark};"
+          title="${p.name}">
+          ${isActive ? kubaiIcon("check", 12) : ""}
+        </button>`;
+      }).join("")}
+    </div>
+    <div class="hue-bar-wrap" title="拖动自由调配哑光色相">
+      <input type="range" class="hue-slider" min="0" max="359" value="${hueVal}" data-hue-slider />
+    </div>
+  `;
+}
+
+function bindEnamelPaletteEvents(container: HTMLElement, folderId: string, closeOnPick: boolean) {
+  const nameEl = container.querySelector<HTMLElement>("[data-color-preview-name]");
+  const defaultName = nameEl?.textContent ?? "";
+
+  container.querySelectorAll<HTMLButtonElement>("[data-enamel-key]").forEach((btn) => {
+    btn.addEventListener("mouseenter", () => {
+      if (nameEl && btn.dataset.enamelName) nameEl.textContent = btn.dataset.enamelName;
+    });
+    btn.addEventListener("mouseleave", () => {
+      if (nameEl) nameEl.textContent = defaultName;
+    });
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.enamelKey!;
+      const label = btn.dataset.enamelName || key;
+      void deskApi.setFolderStyle(folderId, "__keep__", key);
+      showToast(`磁贴配色 · ${label}`);
+      if (closeOnPick) closeContextMenu();
+    });
+  });
+
+  const slider = container.querySelector<HTMLInputElement>("[data-hue-slider]");
+  let hueTimer: number | null = null;
+  slider?.addEventListener("input", () => {
+    const hex = matteHexFromHue(Number(slider.value));
+    if (nameEl) nameEl.textContent = hex;
+    if (hueTimer !== null) window.clearTimeout(hueTimer);
+    hueTimer = window.setTimeout(() => {
+      void deskApi.setFolderStyle(folderId, "__keep__", hex);
+    }, 60);
+  });
+}
+
+// =========================================================================
+// DeskMagnet Matte Context Menu (Built-in 3D Enamel Palette + Quick Actions)
+// =========================================================================
+function formatBytes(bytes: number): string {
+  if (bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let v = bytes;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+
+function positionContextMenu(clientX: number, clientY: number) {
+  dom.contextMenu.hidden = false;
+  const shellRect = dom.islandShell.getBoundingClientRect();
+  const menuW = dom.contextMenu.offsetWidth;
+  const menuH = dom.contextMenu.offsetHeight;
+  let left = clientX - shellRect.left + 4;
+  let top = clientY - shellRect.top + 4;
+  if (left + menuW > shellRect.width - 12) {
+    left = Math.max(12, shellRect.width - menuW - 12);
+  }
+  if (top + menuH > shellRect.height - 12) {
+    top = Math.max(12, shellRect.height - menuH - 12);
+  }
+  dom.contextMenu.style.left = `${Math.round(left)}px`;
+  dom.contextMenu.style.top = `${Math.round(top)}px`;
+}
+
+async function openSystemContextMenu(
+  clientX: number,
+  clientY: number,
+  kind: "pc" | "explorer" | "recycle"
+) {
+  hideTooltip();
+  closeFolderCustomizer();
+
+  if (kind === "pc") {
+    dom.contextMenu.innerHTML = `
+      <div class="ctx-meta-header"><span>此电脑</span><span class="ctx-meta-val">系统工具</span></div>
+      <button class="ctx-item" data-sys-act="pc_open" data-label="此电脑">
+        <span class="ctx-item-left">${kubaiIcon("monitor", 14)}<span>打开此电脑</span></span>
+      </button>
+      <button class="ctx-item" data-sys-act="pc_about" data-label="系统属性">
+        <span class="ctx-item-left">${kubaiIcon("laptop", 14)}<span>系统属性 / 关于本机</span></span>
+      </button>
+      <button class="ctx-item" data-sys-act="pc_storage" data-label="存储空间">
+        <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>存储空间管理</span></span>
+      </button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-sys-act="pc_devmgmt" data-label="设备管理器">
+        <span class="ctx-item-left">${kubaiIcon("sliders", 14)}<span>设备管理器</span></span>
+      </button>
+      <button class="ctx-item" data-sys-act="pc_diskmgmt" data-label="磁盘管理">
+        <span class="ctx-item-left">${kubaiIcon("layoutGrid", 14)}<span>磁盘管理</span></span>
+      </button>
+      <button class="ctx-item" data-sys-act="pc_taskmgr" data-label="任务管理器">
+        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>任务管理器</span></span>
+      </button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-sys-act="pc_control" data-label="控制面板">
+        <span class="ctx-item-left">${kubaiIcon("settings", 14)}<span>控制面板</span></span>
+      </button>
+      <button class="ctx-item" data-sys-act="pc_terminal" data-label="Windows 终端">
+        <span class="ctx-item-left">${kubaiIcon("keyboard", 14)}<span>打开终端</span></span>
+      </button>
+    `;
+  } else if (kind === "explorer") {
+    dom.contextMenu.innerHTML = `
+      <div class="ctx-meta-header"><span>资源管理器</span><span class="ctx-meta-val">快捷位置</span></div>
+      <button class="ctx-item" data-sys-act="exp_open" data-label="资源管理器">
+        <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>打开资源管理器</span></span>
+      </button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-sys-act="exp_downloads" data-label="下载">
+        <span class="ctx-item-left">${kubaiIcon("chevronDown", 14)}<span>下载文件夹</span></span>
+      </button>
+      <button class="ctx-item" data-sys-act="exp_documents" data-label="文档">
+        <span class="ctx-item-left">${kubaiIcon("layoutGrid", 14)}<span>文档文件夹</span></span>
+      </button>
+      <button class="ctx-item" data-sys-act="exp_pictures" data-label="图片">
+        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>图片文件夹</span></span>
+      </button>
+      <button class="ctx-item" data-sys-act="exp_desktop" data-label="桌面目录">
+        <span class="ctx-item-left">${kubaiIcon("monitor", 14)}<span>桌面原始目录</span></span>
+      </button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-sys-act="exp_home" data-label="用户主目录">
+        <span class="ctx-item-left">${kubaiIcon("laptop", 14)}<span>用户主目录</span></span>
+      </button>
+    `;
+  } else {
+    const rb = await deskApi.getRecycleBinInfo();
+    const empty = rb.items <= 0;
+    const statusText = empty
+      ? "已空"
+      : `${rb.items} 项 · ${formatBytes(rb.bytes)}`;
+
+    dom.contextMenu.innerHTML = `
+      <div class="ctx-meta-header"><span>回收站</span><span class="ctx-meta-val">${escapeHtml(statusText)}</span></div>
+      <button class="ctx-item" data-sys-act="bin_open" data-label="回收站">
+        <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>打开回收站</span></span>
+      </button>
+      <button class="ctx-item" data-sys-act="bin_storage" data-label="存储感知设置">
+        <span class="ctx-item-left">${kubaiIcon("sliders", 14)}<span>自动清理与存储设置</span></span>
+      </button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item is-danger" id="ctxEmptyBinBtn" ${empty ? "disabled" : ""}>
+        <span class="ctx-item-left">${kubaiIcon("x", 14)}<span>${empty ? "回收站已空" : "清空回收站…"}</span></span>
+      </button>
+    `;
+
+    dom.contextMenu.querySelector("#ctxEmptyBinBtn")?.addEventListener("click", async () => {
+      closeContextMenu();
+      const cleared = await deskApi.emptyRecycleBin();
+      if (cleared) showToast("回收站已清空");
+    });
+  }
+
+  dom.contextMenu.querySelectorAll<HTMLButtonElement>("[data-sys-act]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const act = btn.dataset.sysAct!;
+      const label = btn.dataset.label || "";
+      closeContextMenu();
+      showToast(`正在打开 · ${label}`);
+      void deskApi.runSystemAction(act);
+    });
+  });
+
+  positionContextMenu(clientX, clientY);
+}
+
+// Measure and clamp helper used by item/folder context menu too
+function closeContextMenu() {
+  dom.contextMenu.hidden = true;
+}
+
+function openContextMenu(clientX: number, clientY: number, id: string, isFolder: boolean) {
+  hideTooltip();
+  closeFolderCustomizer();
+
+  const folder = isFolder ? state.snapshot.folders.find((f) => f.id === id) : undefined;
+  let item: DesktopItem | undefined;
+  if (!isFolder) {
+    item =
+      state.snapshot.items.find((x) => x.id === id) ??
+      state.results.find((x) => x.id === id);
+  }
+  if (!folder && !item) return;
+
+  const pinned = folder ? folder.pinned : Boolean(item?.pinned);
+  const name = folder ? folder.name : item!.name;
+
+  if (folder) {
+    dom.contextMenu.innerHTML = `
+      <button class="ctx-item" data-act="open">
+        <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>在资源管理器中打开</span></span>
+      </button>
+      <button class="ctx-item" data-act="reveal">
+        <span class="ctx-item-left">${kubaiIcon("search", 14)}<span>定位到桌面位置</span></span>
+      </button>
+      <div class="ctx-sep"></div>
+      <div class="ctx-section">
+        ${renderEnamelPaletteMarkup(folder.colorKey, folder.color)}
+      </div>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-act="pin">
+        <span class="ctx-item-left">${kubaiIcon("pin", 14)}<span>${pinned ? "取消置顶" : "置顶到磁轨前排"}</span></span>
+      </button>
+      <button class="ctx-item" data-act="customize">
+        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>自定义贴纸 / 简称与 Emoji…</span></span>
+      </button>
+      <button class="ctx-item" data-act="copy">
+        <span class="ctx-item-left">${kubaiIcon("check", 14)}<span>复制完整路径</span></span>
+      </button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item is-danger" data-act="trash">
+        <span class="ctx-item-left">${kubaiIcon("x", 14)}<span>移至回收站…</span></span>
+      </button>
+    `;
+    bindEnamelPaletteEvents(dom.contextMenu, folder.id, true);
+  } else if (item) {
+    const curCat = item.category;
+    dom.contextMenu.innerHTML = `
+      <button class="ctx-item" data-act="open">
+        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>打开</span></span>
+      </button>
+      <button class="ctx-item" data-act="reveal">
+        <span class="ctx-item-left">${kubaiIcon("search", 14)}<span>在资源管理器中定位</span></span>
+      </button>
+      <div class="ctx-sep"></div>
+      <div class="ctx-section">
+        <div class="ctx-section-head"><span>快速归类</span></div>
+        <div class="ctx-cat-pills">
+          ${INBOX_CATEGORIES.map(
+            (c) =>
+              `<button class="preset-pill${curCat === c.id ? " is-active" : ""}" data-ctx-cat="${c.id}">${c.label}</button>`
+          ).join("")}
+        </div>
+      </div>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-act="pin">
+        <span class="ctx-item-left">${kubaiIcon("pin", 14)}<span>${pinned ? "取消置顶" : "置顶磁贴"}</span></span>
+      </button>
+      <button class="ctx-item" data-act="copy">
+        <span class="ctx-item-left">${kubaiIcon("check", 14)}<span>复制完整路径</span></span>
+      </button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item is-danger" data-act="trash">
+        <span class="ctx-item-left">${kubaiIcon("x", 14)}<span>移至回收站…</span></span>
+      </button>
+    `;
+    dom.contextMenu.querySelectorAll<HTMLButtonElement>("[data-ctx-cat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cat = btn.dataset.ctxCat!;
+        closeContextMenu();
+        void deskApi.setItemCategory(id, cat);
+        showToast(`已归类 · ${name}`);
+      });
+    });
+  }
+
+  dom.contextMenu.querySelectorAll<HTMLButtonElement>("[data-act]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const act = btn.dataset.act;
+      closeContextMenu();
+      switch (act) {
+        case "open":
+          showToast(`正在打开 · ${name}`);
+          if (isFolder) await deskApi.openFolderInExplorer(id);
+          else await deskApi.launchItem(id);
+          break;
+        case "reveal":
+          await deskApi.revealItem(id);
+          break;
+        case "pin": {
+          const nextPin = await deskApi.togglePin(id);
+          showToast(nextPin ? `已置顶 · ${name}` : `已取消置顶 · ${name}`);
+          break;
+        }
+        case "customize":
+          openFolderCustomizer(id);
+          break;
+        case "copy":
+          await deskApi.copyPath(id);
+          showToast("已复制完整路径");
+          break;
+        case "trash": {
+          const trashed = await deskApi.trashItem(id);
+          if (trashed) showToast(`已移至回收站 · ${name}`);
+          break;
+        }
+      }
+    });
+  });
+
+  positionContextMenu(clientX, clientY);
+}
+
+// =========================================================================
+// Plan 4 · Folder Sticker Customizer (Emoji / 2-Char Badge + Enamel Palette + Pin)
+// =========================================================================
+function openFolderCustomizer(folderId: string) {
+  const folder = state.snapshot.folders.find((f) => f.id === folderId);
+  if (!folder) return;
+  closeContextMenu();
+  state.editingFolderId = folderId;
+  renderFolderCustomizer(folder);
+  dom.folderCustomizer.hidden = false;
+}
+
+function closeFolderCustomizer() {
+  state.editingFolderId = null;
+  dom.folderCustomizer.hidden = true;
+}
+
+function renderFolderCustomizer(folder: FolderEntry) {
+  const iconPreview = makeFolderMagnet(
+    folder.color,
+    folder.darkColor,
+    folder.stamp,
+    34,
+    folder.badge
+  );
+
+  dom.folderCustomizer.innerHTML = `
+    <div class="customizer-head">
+      <span class="customizer-title" title="${escapeAttr(folder.name)}">自定义贴纸 · ${escapeHtml(folder.name)}</span>
+      <button id="custCloseBtn" class="rail-page-btn" aria-label="关闭">${kubaiIcon("x", 12)}</button>
+    </div>
+    <div class="customizer-input-row">
+      <div class="customizer-preview">${iconPreview}</div>
+      <input id="custBadgeInput" class="customizer-input" maxlength="2" placeholder="输入 1~2 字简称" value="${escapeAttr(folder.customBadge || "")}" autocomplete="off" />
+    </div>
+    <div class="emoji-grid">
+      ${CUSTOMIZER_EMOJIS.map(
+        (em) =>
+          `<button class="emoji-btn${folder.badge === em ? " is-active" : ""}" data-cust-emoji="${em}">${em}</button>`
+      ).join("")}
+    </div>
+    ${renderEnamelPaletteMarkup(folder.colorKey, folder.color)}
+    <div class="customizer-foot">
+      <button id="custPinBtn" class="preset-pill${folder.pinned ? " is-active" : ""}">${folder.pinned ? "已置顶前排" : "置顶到前排"}</button>
+      <button id="custResetBtn" class="preset-pill">恢复默认</button>
+    </div>
+  `;
+
+  dom.folderCustomizer.querySelector("#custCloseBtn")?.addEventListener("click", closeFolderCustomizer);
+
+  const badgeInput = dom.folderCustomizer.querySelector<HTMLInputElement>("#custBadgeInput");
+  badgeInput?.addEventListener("change", () => {
+    const val = badgeInput.value.trim();
+    void deskApi.setFolderStyle(folder.id, val, "__keep__");
+  });
+  badgeInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.stopPropagation();
+      const val = badgeInput.value.trim();
+      void deskApi.setFolderStyle(folder.id, val, "__keep__");
+      showToast(`贴纸印章已更新 · ${val || "默认"}`);
+    }
+  });
+
+  dom.folderCustomizer.querySelectorAll<HTMLButtonElement>("[data-cust-emoji]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const em = btn.dataset.custEmoji!;
+      void deskApi.setFolderStyle(folder.id, em, "__keep__");
+      showToast(`贴纸已设为 ${em}`);
+    });
+  });
+
+  bindEnamelPaletteEvents(dom.folderCustomizer, folder.id, false);
+
+  dom.folderCustomizer.querySelector("#custPinBtn")?.addEventListener("click", async () => {
+    const pinned = await deskApi.togglePin(folder.id);
+    showToast(pinned ? `已置顶 · ${folder.name}` : `已取消置顶 · ${folder.name}`);
+  });
+
+  dom.folderCustomizer.querySelector("#custResetBtn")?.addEventListener("click", () => {
+    void deskApi.setFolderStyle(folder.id, "__reset__", "__reset__");
+    showToast("已恢复默认文件夹贴纸");
+  });
+}
+
+// =========================================================================
+// Right Stage Header (Search + Segments / Folder Bar / Settings Bar)
+// =========================================================================
+function renderStageHeader() {
+  if (state.activeView === "__settings__") {
+    dom.stageHeader.innerHTML = `
+      <div class="folder-bar">
+        <button id="backAllBtn" class="back-pill">${kubaiIcon("arrowLeft", 14)}<span>返回桌面</span></button>
+        <span class="folder-title-text">偏好设置</span>
+      </div>
+      <div id="settingsSeg" class="seg-control" role="tablist">
+        <div id="settingsSegThumb" class="seg-thumb" aria-hidden="true"></div>
+        <button class="seg-btn${state.settingsTab === "general" ? " is-active" : ""}" data-tab="general" role="tab">
+          ${kubaiIcon("keyboard", 14)}<span>常规与快捷键</span>
+        </button>
+        <button class="seg-btn${state.settingsTab === "appearance" ? " is-active" : ""}" data-tab="appearance" role="tab">
+          ${kubaiIcon("sliders", 14)}<span>外观与桌面</span>
+        </button>
+      </div>
+    `;
+    document.getElementById("backAllBtn")?.addEventListener("click", () => selectView("all"));
+    const seg = document.getElementById("settingsSeg")!;
+    seg.querySelectorAll<HTMLButtonElement>(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.tab as "general" | "appearance";
+        if (state.settingsTab === tab) return;
+        stopHotkeyRecording();
+        state.settingsTab = tab;
+        updateSegThumb(seg, "settingsSegThumb", `[data-tab="${tab}"]`);
+        renderSettingsPanel();
+      });
+    });
+    requestAnimationFrame(() =>
+      updateSegThumb(seg, "settingsSegThumb", `[data-tab="${state.settingsTab}"]`)
+    );
+    return;
+  }
+
+  if (state.activeView === "all") {
+    dom.stageHeader.innerHTML = `
+      <div class="search-box">
+        ${kubaiIcon("search", 16)}
+        <input id="searchInput" class="search-input" type="text" placeholder="搜索桌面应用、文件夹或拼音..." value="${escapeAttr(state.query)}" autocomplete="off" spellcheck="false" />
+        <button id="searchClear" class="search-clear${state.query ? " visible" : ""}" aria-label="清除">${kubaiIcon("x", 12)}</button>
+      </div>
+      <div id="segControl" class="seg-control" role="tablist">
+        <div id="segThumb" class="seg-thumb" aria-hidden="true"></div>
+        ${CATEGORIES.map(
+          (c) =>
+            `<button class="seg-btn${state.category === c.id ? " is-active" : ""}" data-cat="${c.id}" role="tab">${c.label}</button>`
+        ).join("")}
+      </div>
+    `;
+
+    const segControl = document.getElementById("segControl")!;
+    segControl.querySelectorAll<HTMLButtonElement>(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextCat = btn.dataset.cat ?? "all";
+        if (state.category === nextCat) return;
+        state.category = nextCat;
+        state.page = 0;
+        state.selectedIdx = 0;
+        updateSegThumb(segControl, "segThumb", `[data-cat="${nextCat}"]`);
+        void runBackendSearch({ useFlip: true });
+      });
+    });
+    requestAnimationFrame(() =>
+      updateSegThumb(segControl, "segThumb", `[data-cat="${state.category}"]`)
+    );
+  } else {
+    const folder = state.snapshot.folders.find((f) => f.id === state.activeView);
+    const title = folder ? folder.name : "桌面目录";
+    const color = folder ? folder.color : "#3B82F6";
+    const count = folder ? folder.itemCount : 0;
+
+    dom.stageHeader.innerHTML = `
+      <div class="folder-bar">
+        <button id="backAllBtn" class="back-pill">${kubaiIcon("arrowLeft", 14)}<span>返回全部</span></button>
+        <span class="folder-dot" style="background:${color};"></span>
+        <span class="folder-title-text" title="${escapeAttr(title)}">${escapeHtml(title)}</span>
+        <span class="folder-count-pill">${count} 项</span>
+        <button id="editFolderStyleBtn" class="folder-open-btn" title="自定义贴纸 Emoji、简称与颜色">贴纸样式</button>
+        <button id="openFolderExplorerBtn" class="folder-open-btn" title="在资源管理器中打开">打开目录</button>
+      </div>
+      <div class="search-box" style="max-width:200px;">
+        ${kubaiIcon("search", 16)}
+        <input id="searchInput" class="search-input" type="text" placeholder="筛查目录内文件..." value="${escapeAttr(state.query)}" autocomplete="off" spellcheck="false" />
+        <button id="searchClear" class="search-clear${state.query ? " visible" : ""}" aria-label="清除">${kubaiIcon("x", 12)}</button>
+      </div>
+    `;
+    document.getElementById("backAllBtn")?.addEventListener("click", () => selectView("all"));
+    document.getElementById("editFolderStyleBtn")?.addEventListener("click", () => {
+      openFolderCustomizer(state.activeView);
+    });
+    document.getElementById("openFolderExplorerBtn")?.addEventListener("click", () => {
+      showToast(`正在打开 · ${title}`);
+      void deskApi.openFolderInExplorer(state.activeView);
+    });
+  }
+
+  const input = document.getElementById("searchInput") as HTMLInputElement | null;
+  const clearBtn = document.getElementById("searchClear") as HTMLButtonElement | null;
+  if (input && clearBtn) {
+    input.addEventListener("input", () => {
+      state.query = input.value;
+      state.page = 0;
+      state.selectedIdx = 0;
+      clearBtn.classList.toggle("visible", !!state.query);
+      void runBackendSearch({ useFlip: true });
+    });
+    clearBtn.addEventListener("click", () => {
+      state.query = "";
+      state.page = 0;
+      state.selectedIdx = 0;
+      input.value = "";
+      clearBtn.classList.remove("visible");
+      input.focus();
+      void runBackendSearch({ useFlip: true });
+    });
+  }
+}
+
+function updateSegThumb(container: HTMLElement, thumbId: string, activeSelector: string) {
+  const thumb = container.querySelector<HTMLElement>(`#${thumbId}`);
+  const activeBtn = container.querySelector<HTMLElement>(activeSelector);
+  if (!thumb || !activeBtn) return;
+  container.querySelectorAll(".seg-btn, .inline-seg-btn").forEach((b) => {
+    b.classList.toggle("is-active", b === activeBtn);
+  });
+  thumb.style.width = `${activeBtn.offsetWidth}px`;
+  thumb.style.transform = `translate3d(${activeBtn.offsetLeft}px, 0, 0)`;
+}
+
+// =========================================================================
+// Backend Search + Spatial 5x4 Paged Grid + Real JS FLIP
+// =========================================================================
+async function runBackendSearch(opts: { useFlip?: boolean; stagger?: boolean; slideDir?: -1 | 0 | 1 } = {}) {
+  const seq = ++searchSeq;
+  const res = await deskApi.search(state.activeView, state.category, state.query);
+  if (seq !== searchSeq) return;
+  state.results = res.items ?? [];
+  const pages = totalGridPages();
+  if (state.page >= pages) state.page = Math.max(0, pages - 1);
+  renderGrid(opts);
+  renderFooter();
+}
+
+function currentPageSize(): number {
+  return state.inboxOpen && getNewInboxItems().length > 0
+    ? PAGE_SIZE_INBOX
+    : PAGE_SIZE_FULL;
+}
+
+function getNewInboxItems(): DesktopItem[] {
+  const out: DesktopItem[] = [];
+  for (const it of state.snapshot.items) {
+    if (it.isNew) out.push(it);
+  }
+  for (const f of state.snapshot.folders) {
+    if (f.isNew) {
+      out.push({
+        id: f.id,
+        name: f.name,
+        rawName: f.name,
+        path: f.path,
+        kind: "folder",
+        ext: "DIR",
+        category: "folder",
+        tilt: 0,
+        iconUrl: "",
+        badgeColor: f.color,
+        folderColor: f.color,
+        folderDark: f.darkColor,
+        folderStamp: f.stamp,
+        itemCount: f.itemCount,
+        pinned: f.pinned,
+        launchCount: f.launchCount,
+        lastLaunched: f.lastLaunched,
+        modTime: f.modTime,
+        size: 0,
+        isPublic: false,
+        isNew: true,
+        useNativeIcon: false,
+      });
+    }
+  }
+  return out;
+}
+
+function renderInboxDrawer() {
+  const newItems = getNewInboxItems();
+  if (newItems.length === 0 || !state.inboxOpen || state.activeView === "__settings__") {
+    state.inboxOpen = newItems.length > 0 && state.inboxOpen;
+    dom.inboxDrawer.hidden = true;
+    dom.stageBody.classList.remove("has-inbox");
+    return;
+  }
+
+  if (state.inboxIdx >= newItems.length) {
+    state.inboxIdx = newItems.length - 1;
+  }
+  const item = newItems[state.inboxIdx];
+  dom.stageBody.classList.add("has-inbox");
+  dom.inboxDrawer.hidden = false;
+
+  const iconHtml =
+    item.kind === "folder"
+      ? makeFolderMagnet(
+          item.folderColor || "#3B82F6",
+          item.folderDark || "#2563EB",
+          item.folderStamp || "star",
+          34,
+          item.folderBadge
+        )
+      : item.useNativeIcon || state.settings.iconStyle === "native"
+      ? makeNativeMagnetIcon(item.iconUrl, state.settings.iconStyle, state.theme.resolved, 36)
+      : makeFileMagnet(item.badgeColor || "#64748B", item.ext || "FILE", "#FFFFFF", 34);
+
+  const catButtons =
+    item.kind === "folder"
+      ? `<button class="inbox-chip" id="inboxOpenFolderBtn">查看目录</button>`
+      : INBOX_CATEGORIES.map(
+          (c) =>
+            `<button class="inbox-chip${item.category === c.id ? " is-current" : ""}" data-inbox-cat="${c.id}">${c.label}</button>`
+        ).join("");
+
+  const navButtons =
+    newItems.length > 1
+      ? `
+        <button class="inbox-icon-btn" id="inboxPrevBtn" title="上一项" ${state.inboxIdx === 0 ? "disabled" : ""}>
+          ${kubaiIcon("chevronLeft", 14)}
+        </button>
+        <button class="inbox-icon-btn" id="inboxNextBtn" title="下一项" ${state.inboxIdx >= newItems.length - 1 ? "disabled" : ""}>
+          ${kubaiIcon("chevronRight", 14)}
+        </button>
+      `
+      : "";
+
+  dom.inboxDrawer.innerHTML = `
+    <div class="inbox-left">
+      <div class="inbox-icon-slot">${iconHtml}</div>
+      <div class="inbox-meta">
+        <div class="inbox-title-row">
+          <span class="inbox-badge">新增 ${state.inboxIdx + 1}/${newItems.length}</span>
+          <span class="inbox-name" title="${escapeAttr(item.name)}">${escapeHtml(item.name)}</span>
+        </div>
+        <div class="inbox-sub">一键归类、置顶或点「已阅」完成整理</div>
+      </div>
+    </div>
+    <div class="inbox-actions">
+      ${catButtons}
+      <button class="inbox-chip${item.pinned ? " is-current" : ""}" id="inboxPinBtn" title="置顶并完成整理">
+        ${kubaiIcon("pin", 12)}<span>置顶</span>
+      </button>
+      <span class="inbox-divider"></span>
+      ${navButtons}
+      <button class="inbox-icon-btn" id="inboxDoneBtn" title="标记当前项为已阅">
+        ${kubaiIcon("check", 14)}
+      </button>
+      ${
+        newItems.length > 1
+          ? `<button class="inbox-chip" id="inboxDoneAllBtn">全部已阅</button>`
+          : ""
+      }
+      <button class="inbox-icon-btn" id="inboxCloseBtn" title="收起待整理条">
+        ${kubaiIcon("x", 12)}
+      </button>
+    </div>
+  `;
+
+  dom.inboxDrawer.querySelectorAll<HTMLButtonElement>("[data-inbox-cat]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const cat = btn.dataset.inboxCat!;
+      await deskApi.organizeNewItem(item.id, cat, item.pinned);
+      showToast(`已归类 · ${item.name}`);
+    });
+  });
+
+  dom.inboxDrawer.querySelector("#inboxOpenFolderBtn")?.addEventListener("click", async () => {
+    await deskApi.dismissNewItems([item.id]);
+    ensureFolderRailPage(item.id);
+    selectView(item.id);
+  });
+
+  dom.inboxDrawer.querySelector("#inboxPinBtn")?.addEventListener("click", async () => {
+    await deskApi.organizeNewItem(item.id, item.kind === "folder" ? "" : item.category, !item.pinned);
+    showToast(`已置顶并整理 · ${item.name}`);
+  });
+
+  dom.inboxDrawer.querySelector("#inboxDoneBtn")?.addEventListener("click", async () => {
+    await deskApi.dismissNewItems([item.id]);
+    showToast(`已阅 · ${item.name}`);
+  });
+
+  dom.inboxDrawer.querySelector("#inboxDoneAllBtn")?.addEventListener("click", async () => {
+    state.inboxOpen = false;
+    await deskApi.dismissNewItems([]);
+    showToast("已全部标记为已阅");
+  });
+
+  dom.inboxDrawer.querySelector("#inboxPrevBtn")?.addEventListener("click", () => {
+    if (state.inboxIdx > 0) {
+      state.inboxIdx--;
+      renderInboxDrawer();
+    }
+  });
+
+  dom.inboxDrawer.querySelector("#inboxNextBtn")?.addEventListener("click", () => {
+    if (state.inboxIdx < newItems.length - 1) {
+      state.inboxIdx++;
+      renderInboxDrawer();
+    }
+  });
+
+  dom.inboxDrawer.querySelector("#inboxCloseBtn")?.addEventListener("click", () => {
+    toggleInboxDrawer(false);
+  });
+}
+
+function toggleInboxDrawer(force?: boolean) {
+  const newItems = getNewInboxItems();
+  const next = typeof force === "boolean" ? force : !state.inboxOpen;
+  state.inboxOpen = newItems.length > 0 && next;
+  state.page = 0;
+  renderInboxDrawer();
+  renderGrid({ useFlip: true });
+  renderFooter();
+}
+
+function totalGridPages(): number {
+  return Math.max(1, Math.ceil(state.results.length / currentPageSize()));
+}
+
+function renderItemIcon(item: DesktopItem): string {
+  if (item.kind === "folder") {
+    return makeFolderMagnet(
+      item.folderColor || item.badgeColor || "#3B82F6",
+      item.folderDark || "#2563EB",
+      item.folderStamp || "star",
+      54,
+      item.folderBadge
+    );
+  }
+  if (item.useNativeIcon || state.settings.iconStyle === "native") {
+    if (item.iconUrl) {
+      return makeNativeMagnetIcon(item.iconUrl, state.settings.iconStyle, state.theme.resolved, 64);
+    }
+  }
+  return makeFileMagnet(item.badgeColor || "#64748B", item.ext || "FILE", "#FFFFFF", 54);
+}
+
+function renderHighlightedName(item: SearchResult): string {
+  const name = item.name;
+  if (item.highlightFrom >= 0 && item.highlightTo > item.highlightFrom) {
+    const chars = Array.from(name);
+    const a = chars.slice(0, item.highlightFrom).join("");
+    const b = chars.slice(item.highlightFrom, item.highlightTo).join("");
+    const c = chars.slice(item.highlightTo).join("");
+    return `${escapeHtml(a)}<mark>${escapeHtml(b)}</mark>${escapeHtml(c)}`;
+  }
+  return escapeHtml(name);
+}
+
+function renderGrid({
+  useFlip = false,
+  stagger = false,
+  slideDir = 0,
+}: {
+  useFlip?: boolean;
+  stagger?: boolean;
+  slideDir?: -1 | 0 | 1;
+} = {}) {
+  const grid = dom.magnetGrid;
+
+  const firstRects = new Map<string, DOMRect>();
+  if (useFlip && slideDir === 0) {
+    grid.querySelectorAll<HTMLElement>(".magnet-card").forEach((el) => {
+      if (el.dataset.id) firstRects.set(el.dataset.id, el.getBoundingClientRect());
+    });
+  }
+
+  const pageSize = currentPageSize();
+  const start = state.page * pageSize;
+  const pageItems = state.results.slice(start, start + pageSize);
+  if (state.selectedIdx >= pageItems.length) {
+    state.selectedIdx = Math.max(0, pageItems.length - 1);
+  }
+
+  grid.innerHTML = "";
+
+  if (pageItems.length === 0) {
+    const hint = state.query
+      ? "没有找到匹配的桌面磁贴，试试输入拼音首字母（如 wx / fs / bgw / vsc）"
+      : "当前分类下暂无桌面项目";
+    grid.innerHTML = `<div class="empty-state">${kubaiIcon("sparkles", 24)}<span>${hint}</span></div>`;
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  pageItems.forEach((item, idx) => {
+    const card = document.createElement("button");
+    card.className = `magnet-card${idx === state.selectedIdx && state.query ? " is-selected" : ""}`;
+    card.dataset.id = item.id;
+    card.style.setProperty("--tilt", `${item.tilt}deg`);
+    if (stagger) {
+      card.classList.add("is-entering");
+      card.style.setProperty("--delay", `${Math.min(idx * 14, 210)}ms`);
+    }
+
+    const badgeDot = item.pinned
+      ? '<span class="magnet-badge-dot is-pin" title="已置顶"></span>'
+      : item.isNew
+      ? '<span class="magnet-badge-dot is-new" title="新增桌面项"></span>'
+      : "";
+
+    const parentTag =
+      state.activeView === "all" && item.parentFolder
+        ? `<span class="magnet-subtag" title="${escapeAttr(item.parentFolder)}">${escapeHtml(item.parentFolder)}</span>`
+        : "";
+
+    card.innerHTML = `
+      ${parentTag}
+      <div class="magnet-visual">
+        ${renderItemIcon(item)}
+        ${badgeDot}
+      </div>
+      <div class="magnet-name" title="${escapeAttr(item.name)}">${renderHighlightedName(item)}</div>
+    `;
+
+    card.addEventListener("click", () => activateItem(item));
+    card.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openContextMenu(e.clientX, e.clientY, item.id, item.kind === "folder");
+    });
+
+    frag.appendChild(card);
+  });
+
+  grid.appendChild(frag);
+
+  if (slideDir !== 0) {
+    grid.animate(
+      [
+        { opacity: 0.2, transform: `translate3d(${slideDir * 36}px, 0, 0)` },
+        { opacity: 1, transform: "translate3d(0, 0, 0)" },
+      ],
+      { duration: 300, easing: "cubic-bezier(0.22, 1.1, 0.36, 1)" }
+    );
+    return;
+  }
+
+  if (useFlip) {
+    grid.querySelectorAll<HTMLElement>(".magnet-card").forEach((el) => {
+      const prev = el.dataset.id ? firstRects.get(el.dataset.id) : undefined;
+      if (prev) {
+        const next = el.getBoundingClientRect();
+        const dx = prev.left - next.left;
+        const dy = prev.top - next.top;
+        if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+          el.animate(
+            [
+              { transform: `translate3d(${dx}px, ${dy}px, 0)` },
+              { transform: "translate3d(0, 0, 0)" },
+            ],
+            { duration: 360, easing: "cubic-bezier(0.22, 1.1, 0.36, 1)" }
+          );
+        }
+      } else {
+        el.animate(
+          [
+            { opacity: 0, transform: "scale(0.86) translateY(8px)" },
+            { opacity: 1, transform: "scale(1) translateY(0)" },
+          ],
+          { duration: 260, easing: "cubic-bezier(0.22, 1.1, 0.36, 1)" }
+        );
+      }
+    });
+  }
+}
+
+function activateItem(item: SearchResult) {
+  if (item.kind === "folder") {
+    // If clicking a top-level folder magnet inside grid, enter its folder view & bubble frecency!
+    const topFolder = state.snapshot.folders.find((f) => f.id === item.id);
+    if (topFolder) {
+      ensureFolderRailPage(topFolder.id);
+      selectView(topFolder.id);
+      void deskApi.visitFolder(topFolder.id);
+      return;
+    }
+  }
+  showToast(`正在打开 · ${item.name}`);
+  void deskApi.launchItem(item.id);
+}
+
+function ensureFolderRailPage(folderId: string) {
+  const idx = state.snapshot.folders.findIndex((f) => f.id === folderId);
+  if (idx >= 0) {
+    const targetPage = Math.floor(idx / RAIL_FOLDERS_PER_PAGE);
+    if (targetPage !== state.railPage) {
+      state.railPage = targetPage;
+      renderRail(0);
+    }
+  }
+}
+
+function renderFooter() {
+  const pages = totalGridPages();
+  const scopeTag =
+    state.settings.hotkeyScope === "desktop_only" ? "仅桌面" : "全局";
+  const newCount = getNewInboxItems().length;
+  const hiddenIcons = state.settings.hideDesktopIcons;
+
+  const inboxPillHtml =
+    newCount > 0
+      ? `<button id="inboxTogglePill" class="inbox-pill${state.inboxOpen ? " is-open" : ""}" title="查看待整理的桌面新增项">
+          <span class="inbox-pulse-dot" aria-hidden="true"></span>
+          <span>新增 ${newCount} 项</span>
+        </button>`
+      : "";
+
+  const hideIconsBtnHtml = `
+    <button id="quickHideIconsBtn" class="quick-tool-pill${hiddenIcons ? " is-active" : ""}" title="${
+    hiddenIcons ? "点击一键恢复系统桌面图标" : "点击一键隐藏系统桌面图标（卸载/退出自动原样还原）"
+  }">
+      ${kubaiIcon(hiddenIcons ? "eyeOff" : "eye", 12)}
+      <span>${hiddenIcons ? "桌面已纯净" : "隐藏桌面图标"}</span>
+    </button>
+  `;
+
+  const leftHint = `
+    <div class="footer-left">
+      <span class="kbd-chip">${escapeHtml(state.settings.hotkey)} · ${scopeTag}</span>
+      ${hideIconsBtnHtml}
+      ${inboxPillHtml}
+      <span class="footer-hint">共 ${state.results.length} 项</span>
+    </div>
+  `;
+
+  if (pages <= 1) {
+    dom.stageFooter.innerHTML = `${leftHint}<span class="footer-hint"><span class="kbd-chip">Tab</span> 磁轨 <span class="kbd-chip">Esc</span> 收起</span>`;
+  } else {
+    // Build windowed page dots (at most 7 dots to stay clean & compact)
+    const maxDots = 7;
+    let startDot = Math.max(0, state.page - Math.floor(maxDots / 2));
+    let endDot = Math.min(pages, startDot + maxDots);
+    if (endDot - startDot < maxDots) {
+      startDot = Math.max(0, endDot - maxDots);
+    }
+
+    let dotsHtml = "";
+    for (let p = startDot; p < endDot; p++) {
+      dotsHtml += `<button class="pager-dot${p === state.page ? " is-active" : ""}" data-page="${p}" aria-label="第 ${p + 1} 页"></button>`;
+    }
+
+    dom.stageFooter.innerHTML = `
+      ${leftHint}
+      <div class="pager-capsule" aria-label="分页切换">
+        <button class="pager-nav-btn" id="gridPrevBtn" title="上一页 (← / 滚轮上)" ${state.page === 0 ? "disabled" : ""}>
+          ${kubaiIcon("chevronLeft", 14)}
+        </button>
+        <div class="pager-dots">${dotsHtml}</div>
+        <span class="pager-counter">${state.page + 1} / ${pages}</span>
+        <button class="pager-nav-btn" id="gridNextBtn" title="下一页 (→ / 滚轮下)" ${state.page >= pages - 1 ? "disabled" : ""}>
+          ${kubaiIcon("chevronRight", 14)}
+        </button>
+      </div>
+    `;
+
+    dom.stageFooter.querySelector("#gridPrevBtn")?.addEventListener("click", () => goGridPage(state.page - 1));
+    dom.stageFooter.querySelector("#gridNextBtn")?.addEventListener("click", () => goGridPage(state.page + 1));
+    dom.stageFooter.querySelectorAll<HTMLButtonElement>(".pager-dot").forEach((dot) => {
+      dot.addEventListener("click", () => {
+        const target = Number(dot.dataset.page);
+        if (!Number.isNaN(target)) goGridPage(target);
+      });
+    });
+  }
+
+  dom.stageFooter.querySelector("#inboxTogglePill")?.addEventListener("click", () => {
+    toggleInboxDrawer();
+  });
+
+  dom.stageFooter.querySelector("#quickHideIconsBtn")?.addEventListener("click", () => {
+    const next = !state.settings.hideDesktopIcons;
+    void commitSettings(
+      { ...state.settings, hideDesktopIcons: next },
+      next ? "已隐藏系统桌面图标（图标位置原样保留）" : "已按原位置还原系统桌面图标"
+    );
+  });
+}
+
+function goGridPage(targetPage: number) {
+  const pages = totalGridPages();
+  const clamped = Math.max(0, Math.min(pages - 1, targetPage));
+  if (clamped === state.page) return;
+  const dir: -1 | 1 = clamped > state.page ? 1 : -1;
+  state.page = clamped;
+  state.selectedIdx = 0;
+  renderGrid({ slideDir: dir });
+  renderFooter();
+}
+
+// =========================================================================
+// Zero-Scroll Settings Panel
+// =========================================================================
+function renderSettingsPanel() {
+  const s = state.settings;
+
+  if (state.settingsTab === "general") {
+    dom.settingsStage.innerHTML = `
+      <div class="settings-grid">
+        <div class="setting-card is-stacked">
+          <div class="setting-card-row">
+            <div class="setting-info">
+              <div class="setting-icon-badge">${kubaiIcon("keyboard", 18)}</div>
+              <div class="setting-text">
+                <div class="setting-title">呼出与收起快捷键</div>
+                <div class="setting-desc">同一快捷键循环打开 / 关闭顶浮岛，点击右侧按钮直接录入</div>
+                ${state.hotkeyError ? `<div class="setting-error">${escapeHtml(state.hotkeyError)}</div>` : ""}
+              </div>
+            </div>
+            <div class="hotkey-recorder-wrap">
+              <button id="hotkeyRecBtn" class="hotkey-recorder${state.recordingHotkey ? " is-recording" : ""}">
+                ${state.recordingHotkey ? '<span class="rec-dot"></span><span>请按下快捷键…</span>' : escapeHtml(s.hotkey)}
+              </button>
+            </div>
+          </div>
+          <div class="preset-row">
+            <span class="preset-label">常用推荐</span>
+            ${HOTKEY_PRESETS.map(
+              (p) => `<button class="preset-pill${s.hotkey === p ? " is-active" : ""}" data-preset="${p}">${p}</button>`
+            ).join("")}
+          </div>
+        </div>
+
+        <div class="setting-card">
+          <div class="setting-info">
+            <div class="setting-icon-badge">${kubaiIcon(s.hotkeyScope === "desktop_only" ? "laptop" : "globe", 18)}</div>
+            <div class="setting-text">
+              <div class="setting-title">快捷键触发范围</div>
+              <div class="setting-desc">${
+                s.hotkeyScope === "desktop_only"
+                  ? "仅在 Windows 桌面时呼出，在其他软件内按键自动放行不冲突"
+                  : "在任意软件与全屏界面上方均可随时呼出顶浮岛"
+              }</div>
+            </div>
+          </div>
+          <div id="scopeSeg" class="inline-seg">
+            <div id="scopeSegThumb" class="inline-seg-thumb"></div>
+            <button class="inline-seg-btn${s.hotkeyScope === "desktop_only" ? " is-active" : ""}" data-scope="desktop_only">
+              ${kubaiIcon("laptop", 14)}<span>仅桌面</span>
+            </button>
+            <button class="inline-seg-btn${s.hotkeyScope === "global" ? " is-active" : ""}" data-scope="global">
+              ${kubaiIcon("globe", 14)}<span>全局界面</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="setting-card">
+          <div class="setting-info">
+            <div class="setting-icon-badge">${kubaiIcon("power", 18)}</div>
+            <div class="setting-text">
+              <div class="setting-title">开机自启动</div>
+              <div class="setting-desc">登录 Windows 后静默驻留托盘，按下快捷键即刻响应</div>
+            </div>
+          </div>
+          <button id="autoStartSwitch" class="switch-btn${s.autoStart ? " is-on" : ""}" role="switch" aria-checked="${s.autoStart}">
+            <span class="switch-knob"></span>
+          </button>
+        </div>
+
+        <div class="setting-card">
+          <div class="setting-info">
+            <div class="setting-icon-badge">${kubaiIcon("sparkles", 18)}</div>
+            <div class="setting-text">
+              <div class="setting-title">自动收起策略</div>
+              <div class="setting-desc">打开应用后或点击外部区域时自动隐藏顶浮岛，保持桌面清爽</div>
+            </div>
+          </div>
+          <div class="hotkey-recorder-wrap">
+            <button id="closeOnLaunchSwitch" class="preset-pill${s.closeOnLaunch ? " is-active" : ""}" title="打开应用后自动收起">启动后收起</button>
+            <button id="closeOnBlurSwitch" class="preset-pill${s.closeOnBlur ? " is-active" : ""}" title="点击外部区域自动收起">失焦后收起</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-footer">
+        <span class="settings-version">DeskMagnet v${escapeHtml(state.appVersion)} · 仅只读索引桌面，绝不移动原始文件</span>
+        <div class="settings-actions">
+          <button id="quitAppBtn" class="action-pill is-danger">${kubaiIcon("power", 14)}<span>退出程序</span></button>
+        </div>
+      </div>
+    `;
+
+    bindGeneralSettingsEvents();
+  } else {
+    dom.settingsStage.innerHTML = `
+      <div class="settings-grid">
+        <div class="setting-card">
+          <div class="setting-info">
+            <div class="setting-icon-badge">${kubaiIcon(
+              s.theme === "dark" ? "moon" : s.theme === "light" ? "sun" : "monitor",
+              18
+            )}</div>
+            <div class="setting-text">
+              <div class="setting-title">外观主题</div>
+              <div class="setting-desc">纯哑光中性色调，支持浅色、深色或自动跟随 Windows 系统</div>
+            </div>
+          </div>
+          <div id="themeSeg" class="inline-seg">
+            <div id="themeSegThumb" class="inline-seg-thumb"></div>
+            <button class="inline-seg-btn theme-chip${s.theme === "light" ? " is-active" : ""}" data-theme-mode="light">
+              ${kubaiIcon("sun", 14)}<span>浅色</span>
+            </button>
+            <button class="inline-seg-btn theme-chip${s.theme === "dark" ? " is-active" : ""}" data-theme-mode="dark">
+              ${kubaiIcon("moon", 14)}<span>深色</span>
+            </button>
+            <button class="inline-seg-btn theme-chip${s.theme === "system" ? " is-active" : ""}" data-theme-mode="system">
+              ${kubaiIcon("monitor", 14)}<span>跟随系统</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="setting-card">
+          <div class="setting-info">
+            <div class="setting-icon-badge">${kubaiIcon("layers", 18)}</div>
+            <div class="setting-text">
+              <div class="setting-title">快捷方式图标风格</div>
+              <div class="setting-desc">实时提取 Windows 原生高清图标，支持套用 3D 白色模切冰箱贴质感</div>
+            </div>
+          </div>
+          <div id="iconStyleSeg" class="inline-seg">
+            <div id="iconStyleSegThumb" class="inline-seg-thumb"></div>
+            <button class="inline-seg-btn${s.iconStyle === "magnet" ? " is-active" : ""}" data-icon-style="magnet">
+              <span>冰箱贴模切</span>
+            </button>
+            <button class="inline-seg-btn${s.iconStyle === "native" ? " is-active" : ""}" data-icon-style="native">
+              <span>原生直出</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="setting-card">
+          <div class="setting-info">
+            <div class="setting-icon-badge">${kubaiIcon(s.hideDesktopIcons ? "eyeOff" : "eye", 18)}</div>
+            <div class="setting-text">
+              <div class="setting-title">隐藏系统原生桌面图标</div>
+              <div class="setting-desc">保持壁纸绝对纯净；退出或卸载本软件时自动原样还原所有桌面图标</div>
+            </div>
+          </div>
+          <button id="hideIconsSwitch" class="switch-btn${s.hideDesktopIcons ? " is-on" : ""}" role="switch" aria-checked="${s.hideDesktopIcons}">
+            <span class="switch-knob"></span>
+          </button>
+        </div>
+
+        <div class="setting-card">
+          <div class="setting-info">
+            <div class="setting-icon-badge">${kubaiIcon("layoutGrid", 18)}</div>
+            <div class="setting-text">
+              <div class="setting-title">包含公共桌面快捷方式</div>
+              <div class="setting-desc">同时显示所有用户共享桌面（Public Desktop）上的应用图标</div>
+            </div>
+          </div>
+          <button id="publicDesktopSwitch" class="switch-btn${s.includePublicDesktop ? " is-on" : ""}" role="switch" aria-checked="${s.includePublicDesktop}">
+            <span class="switch-knob"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="settings-footer">
+        <span class="settings-version">桌面目录：${escapeHtml(state.snapshot.desktopPath || "Desktop")}</span>
+        <div class="settings-actions">
+          <button id="refreshDesktopBtn" class="action-pill">${kubaiIcon("sparkles", 14)}<span>立即刷新桌面</span></button>
+        </div>
+      </div>
+    `;
+
+    bindAppearanceSettingsEvents();
+  }
+}
+
+function bindGeneralSettingsEvents() {
+  const recBtn = document.getElementById("hotkeyRecBtn");
+  recBtn?.addEventListener("click", () => {
+    if (state.recordingHotkey) {
+      stopHotkeyRecording();
+    } else {
+      startHotkeyRecording();
+    }
+  });
+
+  dom.settingsStage.querySelectorAll<HTMLButtonElement>(".preset-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const preset = btn.dataset.preset;
+      if (!preset) return;
+      stopHotkeyRecording();
+      void commitSettings({ ...state.settings, hotkey: preset }, `快捷键已设为 ${preset}`);
+    });
+  });
+
+  const scopeSeg = document.getElementById("scopeSeg")!;
+  requestAnimationFrame(() =>
+    updateSegThumb(scopeSeg, "scopeSegThumb", `[data-scope="${state.settings.hotkeyScope}"]`)
+  );
+  scopeSeg.querySelectorAll<HTMLButtonElement>(".inline-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextScope = btn.dataset.scope as HotkeyScope;
+      if (state.settings.hotkeyScope === nextScope) return;
+      updateSegThumb(scopeSeg, "scopeSegThumb", `[data-scope="${nextScope}"]`);
+      void commitSettings(
+        { ...state.settings, hotkeyScope: nextScope },
+        nextScope === "desktop_only" ? "已切换为仅桌面呼出" : "已切换为全局任意界面呼出"
+      );
+    });
+  });
+
+  document.getElementById("autoStartSwitch")?.addEventListener("click", () => {
+    const next = !state.settings.autoStart;
+    void commitSettings(
+      { ...state.settings, autoStart: next },
+      next ? "已开启开机自启动" : "已关闭开机自启动"
+    );
+  });
+
+  document.getElementById("closeOnLaunchSwitch")?.addEventListener("click", () => {
+    const next = !state.settings.closeOnLaunch;
+    void commitSettings({ ...state.settings, closeOnLaunch: next });
+  });
+
+  document.getElementById("closeOnBlurSwitch")?.addEventListener("click", () => {
+    const next = !state.settings.closeOnBlur;
+    void commitSettings({ ...state.settings, closeOnBlur: next });
+  });
+
+  document.getElementById("quitAppBtn")?.addEventListener("click", () => {
+    void deskApi.quit();
+  });
+}
+
+function bindAppearanceSettingsEvents() {
+  const themeSeg = document.getElementById("themeSeg")!;
+  requestAnimationFrame(() =>
+    updateSegThumb(themeSeg, "themeSegThumb", `[data-theme-mode="${state.settings.theme}"]`)
+  );
+  themeSeg.querySelectorAll<HTMLButtonElement>(".inline-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.themeMode as ThemeMode;
+      if (state.settings.theme === mode) return;
+      updateSegThumb(themeSeg, "themeSegThumb", `[data-theme-mode="${mode}"]`);
+      void commitSettings({ ...state.settings, theme: mode });
+    });
+  });
+
+  const iconSeg = document.getElementById("iconStyleSeg")!;
+  requestAnimationFrame(() =>
+    updateSegThumb(iconSeg, "iconStyleSegThumb", `[data-icon-style="${state.settings.iconStyle}"]`)
+  );
+  iconSeg.querySelectorAll<HTMLButtonElement>(".inline-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const style = btn.dataset.iconStyle as IconStyle;
+      if (state.settings.iconStyle === style) return;
+      updateSegThumb(iconSeg, "iconStyleSegThumb", `[data-icon-style="${style}"]`);
+      void commitSettings(
+        { ...state.settings, iconStyle: style },
+        style === "magnet" ? "图标样式 · 冰箱贴模切" : "图标样式 · 原生直出"
+      );
+    });
+  });
+
+  document.getElementById("hideIconsSwitch")?.addEventListener("click", () => {
+    const next = !state.settings.hideDesktopIcons;
+    void commitSettings(
+      { ...state.settings, hideDesktopIcons: next },
+      next ? "已隐藏系统原生桌面图标（退出自动还原）" : "已恢复显示系统原生桌面图标"
+    );
+  });
+
+  document.getElementById("publicDesktopSwitch")?.addEventListener("click", () => {
+    const next = !state.settings.includePublicDesktop;
+    void commitSettings({ ...state.settings, includePublicDesktop: next });
+  });
+
+  document.getElementById("refreshDesktopBtn")?.addEventListener("click", async () => {
+    const snap = await deskApi.refresh();
+    state.snapshot = snap;
+    renderRail();
+    showToast(`桌面已刷新 · 共 ${snap.totalCount} 项`);
+  });
+}
+
+function startHotkeyRecording() {
+  state.recordingHotkey = true;
+  state.hotkeyError = "";
+  void deskApi.setHotkeyRecording(true);
+  renderSettingsPanel();
+}
+
+function stopHotkeyRecording() {
+  if (!state.recordingHotkey) return;
+  state.recordingHotkey = false;
+  void deskApi.setHotkeyRecording(false);
+  if (state.activeView === "__settings__") {
+    renderSettingsPanel();
+  }
+}
+
+async function commitSettings(next: Settings, toastMsg?: string) {
+  try {
+    const res = await deskApi.updateSettings(next);
+    state.settings = res.settings;
+    state.hotkeyError = res.hotkeyError || "";
+    applyTheme(res.theme);
+    if (state.activeView === "__settings__") {
+      renderSettingsPanel();
+    } else {
+      renderGrid();
+      renderFooter();
+    }
+    if (toastMsg) showToast(toastMsg);
+  } catch (err) {
+    state.hotkeyError = err instanceof Error ? err.message : String(err);
+    if (state.activeView === "__settings__") {
+      renderSettingsPanel();
+    }
+    showToast(state.hotkeyError);
+  }
+}
+
+function formatKeyEventToAccel(e: KeyboardEvent): string | null {
+  const ignored = new Set(["Control", "Alt", "Shift", "Meta"]);
+  if (ignored.has(e.key)) return null;
+
+  const parts: string[] = [];
+  if (e.ctrlKey) parts.push("Ctrl");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey) parts.push("Shift");
+  if (e.metaKey) parts.push("Win");
+
+  let main = "";
+  if (e.code === "Space") main = "Space";
+  else if (e.code === "Backquote") main = "`";
+  else if (e.code === "Tab") main = "Tab";
+  else if (/^Key([A-Z])$/.test(e.code)) main = e.code.slice(3);
+  else if (/^Digit([0-9])$/.test(e.code)) main = e.code.slice(5);
+  else if (/^F([1-9]|1[0-2])$/.test(e.code)) main = e.code;
+  else if (["Minus", "Equal", "BracketLeft", "BracketRight", "Semicolon", "Quote", "Comma", "Period", "Slash", "Backslash"].includes(e.code)) {
+    main = e.code;
+  } else {
+    return null;
+  }
+
+  parts.push(main);
+  return parts.join("+");
+}
+
+// =========================================================================
+// View Switching & Visibility Transitions
+// =========================================================================
+function selectView(viewId: string) {
+  if (state.activeView === viewId) return;
+  stopHotkeyRecording();
+  closeContextMenu();
+  closeFolderCustomizer();
+  state.activeView = viewId;
+  state.query = "";
+  state.page = 0;
+  state.selectedIdx = 0;
+
+  const isSettings = viewId === "__settings__";
+  dom.stageBody.hidden = isSettings;
+  dom.settingsStage.hidden = !isSettings;
+
+  updateRailActivePill();
+  renderStageHeader();
+
+  if (isSettings) {
+    renderSettingsPanel();
+  } else {
+    renderInboxDrawer();
+    void runBackendSearch({ stagger: true });
+  }
+}
+
+function setPanelVisible(open: boolean) {
+  state.isOpen = open;
+  document.body.classList.toggle("is-open", open);
+  hideTooltip();
+
+  if (!open) {
+    stopHotkeyRecording();
+    closeContextMenu();
+    closeFolderCustomizer();
+    return;
+  }
+
+  if (state.activeView !== "__settings__") {
+    void runBackendSearch({ stagger: true });
+    requestAnimationFrame(() => {
+      const input = document.getElementById("searchInput") as HTMLInputElement | null;
+      input?.focus({ preventScroll: true });
+    });
+  }
+  requestAnimationFrame(() => {
+    updateRailActivePill();
+    const seg = document.getElementById("segControl");
+    if (seg) updateSegThumb(seg, "segThumb", `[data-cat="${state.category}"]`);
+    const sSeg = document.getElementById("settingsSeg");
+    if (sSeg) updateSegThumb(sSeg, "settingsSegThumb", `[data-tab="${state.settingsTab}"]`);
+  });
+}
+
+// =========================================================================
+// Input, Wheel Pagination & Keyboard Navigation
+// =========================================================================
+function bindGlobalEvents() {
+  dom.railToggleIcon.innerHTML = kubaiIcon("chevronRight", 16);
+  dom.railToggleBtn.addEventListener("click", () => toggleRail());
+  dom.railEdgeHandle.addEventListener("click", () => toggleRail());
+
+  // Clicking outside context menu or folder customizer closes them
+  dom.islandShell.addEventListener("mousedown", (e) => {
+    if (!dom.contextMenu.hidden && !dom.contextMenu.contains(e.target as Node)) {
+      closeContextMenu();
+    }
+    if (
+      !dom.folderCustomizer.hidden &&
+      !dom.folderCustomizer.contains(e.target as Node) &&
+      !(e.target as HTMLElement).closest("#editFolderStyleBtn")
+    ) {
+      closeFolderCustomizer();
+    }
+  });
+
+  // Double-clicking the header drag bar resets the floating island back to top-center
+  dom.stageHeader.addEventListener("dblclick", (e) => {
+    if (e.target === dom.stageHeader) {
+      void deskApi.resetPosition();
+    }
+  });
+
+  // Clicking the transparent outer canvas hides the island
+  dom.backdrop.addEventListener("mousedown", (e) => {
+    if (e.target === dom.backdrop) {
+      void deskApi.hidePanel();
+    }
+  });
+
+  // Mouse wheel on main grid -> crisp spatial page flip (zero scrollbar!)
+  dom.gridViewport.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      if (totalGridPages() <= 1) return;
+      const now = performance.now();
+      if (now < wheelLockUntil) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (Math.abs(delta) < 12) return;
+      wheelLockUntil = now + 220;
+      goGridPage(state.page + (delta > 0 ? 1 : -1));
+    },
+    { passive: false }
+  );
+
+  // Mouse wheel on left rail -> crisp folder page flip (zero scrollbar!)
+  dom.railFolderViewport.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      if (totalRailPages() <= 1) return;
+      const now = performance.now();
+      if (now < railWheelLockUntil) return;
+      if (Math.abs(e.deltaY) < 12) return;
+      railWheelLockUntil = now + 220;
+      changeRailPage(e.deltaY > 0 ? 1 : -1);
+    },
+    { passive: false }
+  );
+
+  window.addEventListener("resize", () => {
+    updateRailActivePill();
+    const seg = document.getElementById("segControl");
+    if (seg) updateSegThumb(seg, "segThumb", `[data-cat="${state.category}"]`);
+  });
+
+  window.addEventListener("keydown", (e) => {
+    // 1. Live Hotkey Recording Mode
+    if (state.recordingHotkey) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        stopHotkeyRecording();
+        return;
+      }
+      const accel = formatKeyEventToAccel(e);
+      if (accel) {
+        state.recordingHotkey = false;
+        void deskApi.setHotkeyRecording(false);
+        void commitSettings({ ...state.settings, hotkey: accel }, `快捷键已更新为 ${accel}`);
+      }
+      return;
+    }
+
+    const inInput = document.activeElement?.tagName === "INPUT";
+
+    // Tab: toggle left magnetic rail smoothly
+    if (e.key === "Tab") {
+      e.preventDefault();
+      toggleRail();
+      return;
+    }
+
+    // / : focus search box quickly
+    if (e.key === "/" && !inInput && state.activeView !== "__settings__") {
+      e.preventDefault();
+      const input = document.getElementById("searchInput") as HTMLInputElement | null;
+      input?.focus();
+      return;
+    }
+
+    // Page navigation & keyboard grid selection (Arrow keys / PageUp / PageDown)
+    if (state.activeView !== "__settings__") {
+      if (e.key === "PageDown" || (e.key === "ArrowRight" && (!inInput || e.altKey))) {
+        e.preventDefault();
+        goGridPage(state.page + 1);
+        return;
+      }
+      if (e.key === "PageUp" || (e.key === "ArrowLeft" && (!inInput || e.altKey))) {
+        e.preventDefault();
+        goGridPage(state.page - 1);
+        return;
+      }
+      if (e.key === "ArrowDown" && state.results.length > 0) {
+        e.preventDefault();
+        const pageSize = currentPageSize();
+        const pageCount = Math.min(pageSize, state.results.length - state.page * pageSize);
+        state.selectedIdx = (state.selectedIdx + 1) % Math.max(1, pageCount);
+        renderGrid();
+        return;
+      }
+      if (e.key === "ArrowUp" && state.results.length > 0) {
+        e.preventDefault();
+        const pageSize = currentPageSize();
+        const pageCount = Math.min(pageSize, state.results.length - state.page * pageSize);
+        state.selectedIdx = (state.selectedIdx - 1 + Math.max(1, pageCount)) % Math.max(1, pageCount);
+        renderGrid();
+        return;
+      }
+      // Enter: launch top / selected match
+      if (e.key === "Enter") {
+        const start = state.page * currentPageSize();
+        const target = state.results[start + state.selectedIdx] ?? state.results[start];
+        if (target) {
+          e.preventDefault();
+          activateItem(target);
+        }
+        return;
+      }
+    }
+
+    // Esc: close menu/customizer -> clear search -> exit settings/folder -> hide floating island
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (!dom.contextMenu.hidden) {
+        closeContextMenu();
+      } else if (!dom.folderCustomizer.hidden) {
+        closeFolderCustomizer();
+      } else if (state.query) {
+        state.query = "";
+        state.page = 0;
+        renderStageHeader();
+        void runBackendSearch({ useFlip: true });
+      } else if (state.activeView !== "all") {
+        selectView("all");
+      } else {
+        void deskApi.hidePanel();
+      }
+    }
+  });
+}
+
+// =========================================================================
+// Utilities & Bootstrap
+// =========================================================================
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function escapeAttr(s: string): string {
+  return escapeHtml(s).replace(/'/g, "&#39;");
+}
+
+async function boot() {
+  if (!deskApi.isNative()) {
+    document.documentElement.classList.add("browser-preview");
+  }
+
+  bindGlobalEvents();
+
+  // Subscribe to Go backend live push events
+  deskApi.onPanelVisibility((open) => setPanelVisible(open));
+  deskApi.onThemeChanged((ts) => applyTheme(ts));
+  deskApi.onToast((msg) => showToast(msg));
+  deskApi.onEditFolderStyle((folderId) => openFolderCustomizer(folderId));
+  deskApi.onSettingsChanged((cfg) => {
+    state.settings = cfg;
+    if (state.activeView === "__settings__") {
+      renderSettingsPanel();
+    } else {
+      renderFooter();
+    }
+  });
+  deskApi.onDesktopUpdated((snap) => {
+    state.snapshot = snap;
+    renderRail(0, true);
+    if (state.editingFolderId) {
+      const updated = snap.folders.find((f) => f.id === state.editingFolderId);
+      if (updated) renderFolderCustomizer(updated);
+      else closeFolderCustomizer();
+    }
+    if (state.activeView !== "__settings__") {
+      // If active folder was deleted on Desktop, return to all
+      if (
+        state.activeView !== "all" &&
+        !snap.folders.some((f) => f.id === state.activeView)
+      ) {
+        selectView("all");
+        return;
+      }
+      renderInboxDrawer();
+      renderStageHeader();
+      void runBackendSearch({ useFlip: true });
+    }
+  });
+
+  // Single-roundtrip bootstrap from Go with defensive error recovery (never blank white screen)
+  try {
+    const bootData = await deskApi.getBootstrap();
+    state.snapshot = bootData.snapshot;
+    state.settings = bootData.settings;
+    state.hotkeyError = bootData.hotkeyError || "";
+    state.appVersion = bootData.appVersion || "1.0.0";
+    applyTheme(bootData.theme);
+    toggleRail(bootData.settings.railExpanded, false);
+
+    renderRail();
+    renderInboxDrawer();
+    renderStageHeader();
+    await runBackendSearch({ stagger: true });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    renderRail();
+    renderStageHeader();
+    dom.magnetGrid.innerHTML = `<div class="empty-state">${kubaiIcon("sparkles", 24)}<span>初始化加载异常：${escapeHtml(msg)}</span></div>`;
+    renderFooter();
+    showToast("桌面数据加载失败，请重试");
+  }
+
+  // Show immediately in browser preview mode; in native MyGo, wait for panel:visibility event
+  if (!deskApi.isNative()) {
+    setPanelVisible(true);
+  }
+}
+
+void boot();
