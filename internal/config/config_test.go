@@ -13,12 +13,13 @@ func TestSettingsAndMetaAtomicPersistence(t *testing.T) {
 	}
 
 	cfg := store.Settings()
-	if cfg.Hotkey != "Alt+Space" || cfg.HotkeyScope != ScopeDesktopOnly || cfg.Theme != ThemeSystem {
+	if cfg.Hotkey != "Alt+Space" || cfg.HotkeyScope != ScopeDesktopOnly || cfg.Theme != ThemeSystem || !cfg.DisableInGames {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 
 	cfg.Hotkey = "Ctrl+K"
 	cfg.HotkeyScope = ScopeGlobal
+	cfg.DisableInGames = false
 	cfg.Theme = ThemeDark
 	cfg.IconStyle = IconStyleNative
 	if err := store.SaveSettings(cfg); err != nil {
@@ -85,7 +86,7 @@ func TestSettingsAndMetaAtomicPersistence(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	gotCfg := reopened.Settings()
-	if gotCfg.Hotkey != "Ctrl+K" || gotCfg.HotkeyScope != ScopeGlobal || gotCfg.Theme != ThemeDark || gotCfg.IconStyle != IconStyleNative {
+	if gotCfg.Hotkey != "Ctrl+K" || gotCfg.HotkeyScope != ScopeGlobal || gotCfg.DisableInGames || gotCfg.Theme != ThemeDark || gotCfg.IconStyle != IconStyleNative {
 		t.Fatalf("reloaded settings mismatch: %+v", gotCfg)
 	}
 	gotMeta := reopened.Meta()

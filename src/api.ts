@@ -14,6 +14,7 @@ const FALLBACK_SETTINGS: Settings = {
   autoCheck: true,
   hotkey: "Alt+Space",
   hotkeyScope: "desktop_only",
+  disableInGames: true,
   autoStart: false,
   theme: "system",
   iconStyle: "magnet",
@@ -38,7 +39,7 @@ function createPreviewBootstrap(): BootstrapPayload {
     theme: { mode: "system", resolved: dark ? "dark" : "light" },
     hotkeyActive: true,
     platform: "windows",
-    appVersion: "1.1.0-beta.1",
+    appVersion: "1.1.0",
     folderColors: [],
   };
 }

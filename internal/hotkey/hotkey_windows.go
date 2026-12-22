@@ -75,13 +75,14 @@ type Binding struct {
 //     passing the keystroke completely untouched to other applications!
 //   - ScopeGlobal: triggers from any application on Windows.
 type Manager struct {
-	mu          sync.RWMutex
-	binding     Binding
-	scope       config.HotkeyScope
-	suspended   atomic.Bool
-	keyHeld     atomic.Bool
-	isVisibleFn func() bool
-	onToggleFn  func()
+	mu             sync.RWMutex
+	binding        Binding
+	scope          config.HotkeyScope
+	disableInGames bool
+	suspended      atomic.Bool
+	keyHeld        atomic.Bool
+	isVisibleFn    func() bool
+	onToggleFn     func()
 
 	threadID atomic.Uint32
 	hook     uintptr
@@ -92,17 +93,18 @@ type Manager struct {
 var activeManager atomic.Pointer[Manager]
 
 // Start creates and installs the Windows low-level keyboard hook on a dedicated thread.
-func Start(accel string, scope config.HotkeyScope, isVisible func() bool, onToggle func()) (*Manager, error) {
+func Start(accel string, scope config.HotkeyScope, disableInGames bool, isVisible func() bool, onToggle func()) (*Manager, error) {
 	b, err := Parse(accel)
 	if err != nil {
 		return nil, err
 	}
 	m := &Manager{
-		binding:     b,
-		scope:       scope,
-		isVisibleFn: isVisible,
-		onToggleFn:  onToggle,
-		stopped:     make(chan struct{}),
+		binding:        b,
+		scope:          scope,
+		disableInGames: disableInGames,
+		isVisibleFn:    isVisible,
+		onToggleFn:     onToggle,
+		stopped:        make(chan struct{}),
 	}
 	activeManager.Store(m)
 
@@ -115,8 +117,8 @@ func Start(accel string, scope config.HotkeyScope, isVisible func() bool, onTogg
 	return m, nil
 }
 
-// Update rebinds the shortcut and scope atomically without restarting the hook.
-func (m *Manager) Update(accel string, scope config.HotkeyScope) error {
+// Update rebinds the shortcut, scope, and game-suppression flag atomically without restarting the hook.
+func (m *Manager) Update(accel string, scope config.HotkeyScope, disableInGames bool) error {
 	b, err := Parse(accel)
 	if err != nil {
 		return err
@@ -124,6 +126,7 @@ func (m *Manager) Update(accel string, scope config.HotkeyScope) error {
 	m.mu.Lock()
 	m.binding = b
 	m.scope = scope
+	m.disableInGames = disableInGames
 	m.mu.Unlock()
 	m.keyHeld.Store(false)
 	return nil
@@ -187,6 +190,7 @@ func llKeyboardProc(nCode int, wParam uintptr, lParam uintptr) uintptr {
 	m.mu.RLock()
 	b := m.binding
 	scope := m.scope
+	disableInGames := m.disableInGames
 	m.mu.RUnlock()
 
 	if kb.vkCode != b.VK {
@@ -212,7 +216,10 @@ func llKeyboardProc(nCode int, wParam uintptr, lParam uintptr) uintptr {
 	shouldTrigger := false
 	switch scope {
 	case config.ScopeGlobal:
-		shouldTrigger = true
+		// Allow closing if DeskMagnet is already open; when hidden, suppress hotkey in games/fullscreen if enabled.
+		if panelOpen || !disableInGames || !desktop.IsGameOrFullscreenForeground() {
+			shouldTrigger = true
+		}
 	case config.ScopeDesktopOnly:
 		// If DeskMagnet is currently open, allow same hotkey to close it;
 		// if hidden, ONLY trigger when Windows Desktop is the foreground window.

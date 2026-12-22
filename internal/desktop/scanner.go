@@ -36,6 +36,7 @@ type DesktopItem struct {
 	Ext           string   `json:"ext"`
 	Category      string   `json:"category"` // dev | ai | daily | game | file | folder
 	TargetPath    string   `json:"targetPath,omitempty"`
+	Description   string   `json:"description,omitempty"`
 	Tilt          float64  `json:"tilt"`
 	IconURL       string   `json:"iconUrl"`
 	BadgeColor    string   `json:"badgeColor"`
@@ -452,6 +453,7 @@ func buildDesktopItem(fullPath, rawName string, info os.FileInfo, isPublic bool,
 		Ext:           extClean,
 		Category:      category,
 		TargetPath:    firstNonEmpty(sc.TargetPath, sc.URL),
+		Description:   sc.Description,
 		Tilt:          deterministicTilt(id),
 		IconURL:       IconEndpoint(id, info.ModTime().Unix()),
 		BadgeColor:    badgeColorForExt(extRaw),

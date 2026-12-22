@@ -328,7 +328,7 @@ func main() {
 		return
 	}
 	mygo.App.SetName("DeskMagnet")
-	mygo.App.SetVersion("1.1.0-beta.1")
+	mygo.App.SetVersion("1.1.0")
 
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
@@ -531,7 +531,7 @@ func (a *DeskApp) cleanup() {
 }
 
 func (a *DeskApp) initHotkey(cfg config.Settings) {
-	hk, err := hotkey.Start(cfg.Hotkey, cfg.HotkeyScope, a.isPanelOpen, a.togglePanel)
+	hk, err := hotkey.Start(cfg.Hotkey, cfg.HotkeyScope, cfg.DisableInGames, a.isPanelOpen, a.togglePanel)
 	if err != nil {
 		log.Printf("hotkey start %s: %v", cfg.Hotkey, err)
 		a.snapMu.Lock()
@@ -848,7 +848,7 @@ func (a *DeskApp) updateSettings(next config.Settings) (SettingsResult, error) {
 	} else {
 		next.Hotkey = parsed.Raw
 		if a.hk != nil {
-			if err := a.hk.Update(next.Hotkey, next.HotkeyScope); err != nil {
+			if err := a.hk.Update(next.Hotkey, next.HotkeyScope, next.DisableInGames); err != nil {
 				hkErr = err.Error()
 			}
 		} else {

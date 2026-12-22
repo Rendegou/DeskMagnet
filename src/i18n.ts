@@ -116,11 +116,19 @@ const english = {
   已阅: "Read",
   已全部标记为已阅: "All marked as read",
   "没有找到匹配的桌面磁贴，试试输入拼音首字母（如 wx / fs / bgw / vsc）":
-    "No matches. Try pinyin initials such as wx or vsc.",
+    "No matches. Try aliases or pinyin initials (e.g. wx, isaac, vsc).",
   当前分类下暂无桌面项目: "No items in this category",
   新增桌面项: "New desktop item",
   仅桌面: "Desktop",
   全局: "Global",
+  "全局 · 避开游戏": "Global · No Games",
+  游戏中屏蔽快捷键: "Disable shortcut in games",
+  "全局模式下检测到游戏或全屏窗口时自动放行按键，避免误触弹出":
+    "Pass shortcut keys through while a game or fullscreen app is focused.",
+  "仅在「全局界面」模式下生效，检测到游戏或全屏窗口时自动放行按键":
+    "Applies in Global mode: passes keys through while a game or fullscreen app is focused.",
+  "已开启游戏防误触（游戏中按快捷键不弹出）": "Game mode protection enabled",
+  已关闭游戏防误触: "Game mode protection disabled",
   查看待整理的桌面新增项: "Review new items",
   点击一键恢复系统桌面图标: "Show desktop icons",
   "点击一键隐藏系统桌面图标（卸载/退出自动原样还原）": "Hide desktop icons until exit",

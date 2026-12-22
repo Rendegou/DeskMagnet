@@ -32,6 +32,7 @@ export interface DesktopItem {
   ext: string;
   category: string;
   targetPath?: string;
+  description?: string;
   tilt: number;
   iconUrl: string;
   badgeColor: string;
@@ -100,6 +101,7 @@ export interface SearchResult {
   ext: string;
   category: string;
   targetPath?: string;
+  description?: string;
   tilt: number;
   iconUrl: string;
   badgeColor: string;
@@ -129,6 +131,7 @@ export interface Settings {
   autoCheck: boolean;
   hotkey: string;
   hotkeyScope: HotkeyScope;
+  disableInGames: boolean;
   autoStart: boolean;
   theme: ThemeMode;
   iconStyle: IconStyle;

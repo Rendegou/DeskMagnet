@@ -4,8 +4,10 @@ package desktop
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -15,18 +17,23 @@ import (
 )
 
 var (
-	user32                  = windows.NewLazySystemDLL("user32.dll")
-	shell32                 = windows.NewLazySystemDLL("shell32.dll")
-	procGetForegroundWindow = user32.NewProc("GetForegroundWindow")
-	procGetClassNameW       = user32.NewProc("GetClassNameW")
-	procFindWindowW         = user32.NewProc("FindWindowW")
-	procFindWindowExW       = user32.NewProc("FindWindowExW")
-	procIsWindowVisible     = user32.NewProc("IsWindowVisible")
-	procSendMessageW        = user32.NewProc("SendMessageW")
-	procShellExecuteW       = shell32.NewProc("ShellExecuteW")
-	procSHChangeNotify      = shell32.NewProc("SHChangeNotify")
-	procSHQueryRecycleBinW  = shell32.NewProc("SHQueryRecycleBinW")
-	procSHEmptyRecycleBinW  = shell32.NewProc("SHEmptyRecycleBinW")
+	user32                         = windows.NewLazySystemDLL("user32.dll")
+	shell32                        = windows.NewLazySystemDLL("shell32.dll")
+	procGetForegroundWindow        = user32.NewProc("GetForegroundWindow")
+	procGetClassNameW              = user32.NewProc("GetClassNameW")
+	procGetWindowThreadProcessId   = user32.NewProc("GetWindowThreadProcessId")
+	procGetWindowRect              = user32.NewProc("GetWindowRect")
+	procMonitorFromWindow          = user32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW            = user32.NewProc("GetMonitorInfoW")
+	procFindWindowW                = user32.NewProc("FindWindowW")
+	procFindWindowExW              = user32.NewProc("FindWindowExW")
+	procIsWindowVisible            = user32.NewProc("IsWindowVisible")
+	procSendMessageW               = user32.NewProc("SendMessageW")
+	procShellExecuteW              = shell32.NewProc("ShellExecuteW")
+	procSHChangeNotify             = shell32.NewProc("SHChangeNotify")
+	procSHQueryRecycleBinW         = shell32.NewProc("SHQueryRecycleBinW")
+	procSHEmptyRecycleBinW         = shell32.NewProc("SHEmptyRecycleBinW")
+	procSHQueryUserNotificationSt  = shell32.NewProc("SHQueryUserNotificationState")
 )
 
 // RecycleBinInfo describes the current Windows Recycle Bin item count and size in bytes.
@@ -159,6 +166,208 @@ func IsDesktopForeground() bool {
 	}
 	cls := windows.UTF16ToString(buf[:n])
 	return cls == "Progman" || cls == "WorkerW"
+}
+
+type winRect struct {
+	Left, Top, Right, Bottom int32
+}
+
+type monitorInfo struct {
+	cbSize    uint32
+	rcMonitor winRect
+	rcWork    winRect
+	dwFlags   uint32
+}
+
+const (
+	qunsBusy                = 2
+	qunsRunningD3DFullscreen = 3
+	monitorDefaultToNearest = 2
+)
+
+// IsGameOrFullscreenForeground reports whether the current foreground window belongs to a
+// game (exclusive fullscreen, borderless fullscreen, or known game library / executable)
+// so Global hotkeys can pass through untouched without interrupting gameplay.
+func IsGameOrFullscreenForeground() bool {
+	hwnd, _, _ := procGetForegroundWindow.Call()
+	if hwnd == 0 {
+		return false
+	}
+
+	var clsBuf [128]uint16
+	if n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&clsBuf[0])), uintptr(len(clsBuf))); n > 0 {
+		cls := windows.UTF16ToString(clsBuf[:n])
+		switch cls {
+		case "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd":
+			return false
+		}
+	}
+
+	var pid uint32
+	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid == 0 || pid == uint32(os.Getpid()) {
+		return false
+	}
+
+	// 1. Direct3D exclusive fullscreen is unambiguously a game or 3D fullscreen app.
+	var quns uint32
+	hr, _, _ := procSHQueryUserNotificationSt.Call(uintptr(unsafe.Pointer(&quns)))
+	if int32(hr) >= 0 && quns == qunsRunningD3DFullscreen {
+		return true
+	}
+
+	// 2. Inspect foreground process executable path for known game directories / binaries
+	// (covers windowed & borderless games such as Steam, Epic, Riot, Ubisoft, EA, WeGame, emulators).
+	exePath, accessDenied := queryProcessImagePath(pid)
+	if exePath != "" {
+		if isKnownGameExecutable(exePath) {
+			return true
+		}
+		if isNonGameDesktopApp(exePath) {
+			return false
+		}
+	}
+
+	// 3. Borderless fullscreen covering the full monitor (or protected anti-cheat process in fullscreen).
+	if isWindowFullscreenOnMonitor(hwnd) {
+		return true
+	}
+	if accessDenied && int32(hr) >= 0 && quns == qunsBusy {
+		return true
+	}
+	return false
+}
+
+func queryProcessImagePath(pid uint32) (path string, accessDenied bool) {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return "", errors.Is(err, windows.ERROR_ACCESS_DENIED)
+	}
+	defer windows.CloseHandle(h)
+
+	var buf [windows.MAX_LONG_PATH]uint16
+	size := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil {
+		return "", false
+	}
+	return windows.UTF16ToString(buf[:size]), false
+}
+
+func isWindowFullscreenOnMonitor(hwnd uintptr) bool {
+	var wr winRect
+	r, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
+	if r == 0 {
+		return false
+	}
+	hMon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	if hMon == 0 {
+		return false
+	}
+	var mi monitorInfo
+	mi.cbSize = uint32(unsafe.Sizeof(mi))
+	ok, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi)))
+	if ok == 0 {
+		return false
+	}
+	mr := mi.rcMonitor
+	if mr.Right-mr.Left <= 0 || mr.Bottom-mr.Top <= 0 {
+		return false
+	}
+	return wr.Left <= mr.Left && wr.Top <= mr.Top && wr.Right >= mr.Right && wr.Bottom >= mr.Bottom
+}
+
+func isKnownGameExecutable(fullPath string) bool {
+	p := strings.ToLower(strings.ReplaceAll(fullPath, "/", `\`))
+	base := filepath.Base(p)
+
+	// Exclude launchers / overlays themselves if the user is just browsing the store window.
+	switch base {
+	case "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "upc.exe",
+		"ubisoftconnect.exe", "eadesktop.exe", "wegame.exe", "battle.net.exe", "riotclientservices.exe":
+		return false
+	}
+
+	// Unreal Engine shipping game binaries
+	if strings.HasSuffix(base, "-win64-shipping.exe") || strings.HasSuffix(base, "-win32-shipping.exe") {
+		return true
+	}
+
+	gameDirMarkers := []string{
+		`\steamapps\common\`,
+		`\epic games\`,
+		`\riot games\`,
+		`\ubisoft game launcher\games\`,
+		`\ea games\`,
+		`\origin games\`,
+		`\wegameapps\`,
+		`\rail_apps\`,
+		`\gog galaxy\games\`,
+		`\xboxgames\`,
+		`\mihoyo\`,
+		`\hoyoverse\`,
+		`\kuro games\`,
+		`\perfectworldarena\`,
+		`\rockstar games\`,
+		`\blizzard\`,
+	}
+	for _, marker := range gameDirMarkers {
+		if strings.Contains(p, marker) {
+			return true
+		}
+	}
+
+	knownGameBins := map[string]bool{
+		"isaac-ng.exe":          true,
+		"hades.exe":             true,
+		"hades2.exe":            true,
+		"tslgame.exe":           true,
+		"cs2.exe":               true,
+		"csgo.exe":              true,
+		"dota2.exe":             true,
+		"league of legends.exe": true,
+		"genshinimpact.exe":     true,
+		"yuanshen.exe":          true,
+		"starrail.exe":          true,
+		"zenlesszonezero.exe":   true,
+		"eldenring.exe":         true,
+		"cyberpunk2077.exe":     true,
+		"minecraft.windows.exe": true,
+		"terraria.exe":          true,
+		"stardew valley.exe":    true,
+		"balatro.exe":           true,
+		"hollow_knight.exe":     true,
+		"slaythespire.exe":      true,
+		"overwatch.exe":         true,
+		"r5apex.exe":            true,
+		"naraka.exe":            true,
+		"valorant.exe":          true,
+		"dnplayer.exe":          true,
+		"ldplayer.exe":          true,
+		"androidemulator.exe":   true,
+		"androidemulatoren.exe": true,
+		"mumuplayer.exe":        true,
+		"hd-player.exe":         true,
+		"yuzu.exe":              true,
+		"ryujinx.exe":           true,
+		"retroarch.exe":         true,
+		"pcsx2.exe":             true,
+		"rpcs3.exe":             true,
+	}
+	return knownGameBins[base]
+}
+
+func isNonGameDesktopApp(fullPath string) bool {
+	base := strings.ToLower(filepath.Base(fullPath))
+	switch base {
+	case "explorer.exe", "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "arc.exe", "opera.exe",
+		"code.exe", "cursor.exe", "idea64.exe", "goland64.exe", "pycharm64.exe", "webstorm64.exe",
+		"clion64.exe", "rider64.exe", "devenv.exe", "windowsterminal.exe", "wt.exe", "tabby.exe",
+		"wechat.exe", "weixin.exe", "feishu.exe", "lark.exe", "qq.exe", "dingtalk.exe", "telegram.exe",
+		"wps.exe", "winword.exe", "excel.exe", "powerpnt.exe", "onenote.exe", "notion.exe", "obsidian.exe",
+		"antigravity.exe", "deskmagnet.exe", "everything.exe", "taskmgr.exe", "applicationframehost.exe":
+		return true
+	}
+	return false
 }
 
 // OpenSystemItem launches Windows built-in desktop entries (This PC, File Explorer, Recycle Bin).

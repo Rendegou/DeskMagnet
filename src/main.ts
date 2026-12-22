@@ -158,6 +158,7 @@ const state: AppState = {
     autoCheck: true,
     hotkey: "Alt+Space",
     hotkeyScope: "desktop_only",
+    disableInGames: true,
     autoStart: false,
     theme: "system",
     iconStyle: "magnet",
@@ -169,7 +170,7 @@ const state: AppState = {
   },
   theme: { mode: "system", resolved: "light" },
   hotkeyError: "",
-  appVersion: "1.1.0-beta.1",
+  appVersion: "1.1.0",
 };
 
 const dom = {
@@ -348,15 +349,10 @@ function createRailButton(opts: {
   btn.className = `rail-item${state.activeView === opts.id ? " is-active" : ""}`;
   btn.dataset.id = opts.id;
   btn.style.setProperty("--i", String(opts.idx));
-  const freqHtml =
-    opts.isFolder && opts.launchCount > 0
-      ? `<span class="rail-freq-pill" title="${t("已打开")} ${opts.launchCount} ${t("次")}">${opts.launchCount > 99 ? "99+" : opts.launchCount}</span>`
-      : "";
   btn.innerHTML = `
     <span class="rail-icon-slot">
       ${opts.iconHtml}
       ${opts.pinned ? '<span class="rail-pin-dot" aria-hidden="true"></span>' : ""}
-      ${freqHtml}
     </span>
     <span class="rail-short-cap">${escapeHtml(opts.name)}</span>
     <span class="rail-item-meta">
@@ -374,10 +370,14 @@ function createRailButton(opts: {
     btn.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      openContextMenu(e.clientX, e.clientY, opts.id, true);
+      openContextMenu(e.clientX, e.clientY, opts.id, true, "rail");
     });
   }
-  bindTooltip(btn, opts.isFolder ? `${opts.name}${t("（右键自定义贴纸）")}` : opts.name);
+  const freqTip =
+    opts.isFolder && opts.launchCount > 0
+      ? ` · ${t("已打开")} ${opts.launchCount} ${t("次")}`
+      : "";
+  bindTooltip(btn, opts.isFolder ? `${opts.name}${freqTip}${t("（右键自定义贴纸）")}` : opts.name);
   return btn;
 }
 
@@ -568,19 +568,34 @@ function formatBytes(bytes: number): string {
   return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
 }
 
-function positionContextMenu(clientX: number, clientY: number) {
+function positionContextMenu(
+  clientX: number,
+  clientY: number,
+  anchor: "rail" | "grid" = "grid"
+) {
   dom.contextMenu.hidden = false;
   const shellRect = dom.islandShell.getBoundingClientRect();
   const menuW = dom.contextMenu.offsetWidth;
   const menuH = dom.contextMenu.offsetHeight;
-  let left = clientX - shellRect.left + 4;
-  let top = clientY - shellRect.top + 4;
-  if (left + menuW > shellRect.width - 12) {
-    left = Math.max(12, shellRect.width - menuW - 12);
+
+  let left: number;
+  let top: number;
+  if (anchor === "rail") {
+    // Open cleanly to the right of the left rail so sidebar labels are never obscured.
+    const railEl = dom.islandShell.querySelector<HTMLElement>(".rail-wrap");
+    const railW = railEl ? railEl.getBoundingClientRect().width : state.railExpanded ? 236 : 88;
+    left = railW + 16;
+    top = clientY - shellRect.top - 16;
+  } else {
+    left = clientX - shellRect.left + 16;
+    top = clientY - shellRect.top + 8;
+    if (left + menuW > shellRect.width - 14) {
+      left = clientX - shellRect.left - menuW - 16;
+    }
   }
-  if (top + menuH > shellRect.height - 12) {
-    top = Math.max(12, shellRect.height - menuH - 12);
-  }
+
+  left = Math.max(14, Math.min(shellRect.width - menuW - 14, left));
+  top = Math.max(14, Math.min(shellRect.height - menuH - 14, top));
   dom.contextMenu.style.left = `${Math.round(left)}px`;
   dom.contextMenu.style.top = `${Math.round(top)}px`;
 }
@@ -685,7 +700,7 @@ async function openSystemContextMenu(
     });
   });
 
-  positionContextMenu(clientX, clientY);
+  positionContextMenu(clientX, clientY, "rail");
 }
 
 // Measure and clamp helper used by item/folder context menu too
@@ -693,7 +708,13 @@ function closeContextMenu() {
   dom.contextMenu.hidden = true;
 }
 
-function openContextMenu(clientX: number, clientY: number, id: string, isFolder: boolean) {
+function openContextMenu(
+  clientX: number,
+  clientY: number,
+  id: string,
+  isFolder: boolean,
+  anchor: "rail" | "grid" = "grid"
+) {
   hideTooltip();
   closeFolderCustomizer();
 
@@ -812,7 +833,7 @@ function openContextMenu(clientX: number, clientY: number, id: string, isFolder:
     });
   });
 
-  positionContextMenu(clientX, clientY);
+  positionContextMenu(clientX, clientY, anchor);
 }
 
 // =========================================================================
@@ -1236,22 +1257,25 @@ function totalGridPages(): number {
   return Math.max(1, Math.ceil(state.results.length / currentPageSize()));
 }
 
-function renderItemIcon(item: DesktopItem): string {
+function renderItemIcon(item: DesktopItem, compact = false): string {
+  const folderSize = compact ? 44 : 50;
+  const bakedSize = compact ? 48 : 54;
+  const fileSize = compact ? 42 : 48;
   if (item.kind === "folder") {
     return makeFolderMagnet(
       item.folderColor || item.badgeColor || "#3B82F6",
       item.folderDark || "#2563EB",
       item.folderStamp || "star",
-      54,
+      folderSize,
       item.folderBadge
     );
   }
   if (item.useNativeIcon || state.settings.iconStyle === "native") {
     if (item.iconUrl) {
-      return makeNativeMagnetIcon(item.iconUrl, state.settings.iconStyle, state.theme.resolved, 64);
+      return makeNativeMagnetIcon(item.iconUrl, state.settings.iconStyle, state.theme.resolved, bakedSize);
     }
   }
-  return makeFileMagnet(item.badgeColor || "#64748B", item.ext || "FILE", "#FFFFFF", 54);
+  return makeFileMagnet(item.badgeColor || "#64748B", item.ext || "FILE", "#FFFFFF", fileSize);
 }
 
 function renderHighlightedName(item: SearchResult): string {
@@ -1303,8 +1327,9 @@ function renderGrid({
 
   const frag = document.createDocumentFragment();
   pageItems.forEach((item, idx) => {
+    const hasSubtag = state.activeView === "all" && Boolean(item.parentFolder);
     const card = document.createElement("button");
-    card.className = `magnet-card${idx === state.selectedIdx && state.query ? " is-selected" : ""}`;
+    card.className = `magnet-card${hasSubtag ? " has-subtag" : ""}${idx === state.selectedIdx && state.query ? " is-selected" : ""}`;
     card.dataset.id = item.id;
     card.style.setProperty("--tilt", `${item.tilt}deg`);
     if (stagger) {
@@ -1318,18 +1343,19 @@ function renderGrid({
       ? `<span class="magnet-badge-dot is-new" title="${t("新增桌面项")}"></span>`
       : "";
 
-    const parentTag =
-      state.activeView === "all" && item.parentFolder
-        ? `<span class="magnet-subtag" title="${escapeAttr(item.parentFolder)}">${escapeHtml(item.parentFolder)}</span>`
-        : "";
+    const parentTag = hasSubtag
+      ? `<span class="magnet-subtag" title="${escapeAttr(item.parentFolder!)}"><span class="magnet-subtag-dot" style="background:${escapeAttr(item.parentColor || "#64748B")};"></span>${escapeHtml(item.parentFolder!)}</span>`
+      : "";
 
     card.innerHTML = `
-      ${parentTag}
       <div class="magnet-visual">
-        ${renderItemIcon(item)}
+        ${renderItemIcon(item, hasSubtag)}
         ${badgeDot}
       </div>
-      <div class="magnet-name" title="${escapeAttr(item.name)}">${renderHighlightedName(item)}</div>
+      <div class="magnet-caption">
+        <div class="magnet-name" title="${escapeAttr(item.name)}">${renderHighlightedName(item)}</div>
+        ${parentTag}
+      </div>
     `;
 
     card.addEventListener("click", () => activateItem(item));
@@ -1413,7 +1439,11 @@ function ensureFolderRailPage(folderId: string) {
 function renderFooter() {
   const pages = totalGridPages();
   const scopeTag =
-    state.settings.hotkeyScope === "desktop_only" ? t("仅桌面") : t("全局");
+    state.settings.hotkeyScope === "desktop_only"
+      ? t("仅桌面")
+      : state.settings.disableInGames
+      ? t("全局 · 避开游戏")
+      : t("全局");
   const newCount = getNewInboxItems().length;
   const hiddenIcons = state.settings.hideDesktopIcons;
 
@@ -1544,25 +1574,40 @@ function renderSettingsPanel() {
           </div>
         </div>
 
-        <div class="setting-card">
-          <div class="setting-info">
-            <div class="setting-icon-badge">${kubaiIcon(s.hotkeyScope === "desktop_only" ? "laptop" : "globe", 18)}</div>
-            <div class="setting-text">
-              <div class="setting-title">${t("快捷键触发范围")}</div>
-              <div class="setting-desc">${
-                s.hotkeyScope === "desktop_only"
-                  ? t("仅在 Windows 桌面时呼出，在其他软件内按键自动放行不冲突")
-                  : t("在任意软件与全屏界面上方均可随时呼出顶浮岛")
-              }</div>
+        <div class="setting-card is-stacked">
+          <div class="setting-card-row">
+            <div class="setting-info">
+              <div class="setting-icon-badge">${kubaiIcon(s.hotkeyScope === "desktop_only" ? "laptop" : "globe", 18)}</div>
+              <div class="setting-text">
+                <div class="setting-title">${t("快捷键触发范围")}</div>
+                <div class="setting-desc">${
+                  s.hotkeyScope === "desktop_only"
+                    ? t("仅在 Windows 桌面时呼出，在其他软件内按键自动放行不冲突")
+                    : t("在任意软件与全屏界面上方均可随时呼出顶浮岛")
+                }</div>
+              </div>
+            </div>
+            <div id="scopeSeg" class="inline-seg">
+              <div id="scopeSegThumb" class="inline-seg-thumb"></div>
+              <button class="inline-seg-btn${s.hotkeyScope === "desktop_only" ? " is-active" : ""}" data-scope="desktop_only">
+                ${kubaiIcon("laptop", 14)}<span>${t("仅桌面")}</span>
+              </button>
+              <button class="inline-seg-btn${s.hotkeyScope === "global" ? " is-active" : ""}" data-scope="global">
+                ${kubaiIcon("globe", 14)}<span>${t("全局界面")}</span>
+              </button>
             </div>
           </div>
-          <div id="scopeSeg" class="inline-seg">
-            <div id="scopeSegThumb" class="inline-seg-thumb"></div>
-            <button class="inline-seg-btn${s.hotkeyScope === "desktop_only" ? " is-active" : ""}" data-scope="desktop_only">
-              ${kubaiIcon("laptop", 14)}<span>${t("仅桌面")}</span>
-            </button>
-            <button class="inline-seg-btn${s.hotkeyScope === "global" ? " is-active" : ""}" data-scope="global">
-              ${kubaiIcon("globe", 14)}<span>${t("全局界面")}</span>
+          <div class="setting-sub-row${s.hotkeyScope === "desktop_only" ? " is-dimmed" : ""}">
+            <div class="setting-sub-text">
+              <div class="setting-sub-title">${t("游戏中屏蔽快捷键")}</div>
+              <div class="setting-sub-desc">${
+                s.hotkeyScope === "global"
+                  ? t("全局模式下检测到游戏或全屏窗口时自动放行按键，避免误触弹出")
+                  : t("仅在「全局界面」模式下生效，检测到游戏或全屏窗口时自动放行按键")
+              }</div>
+            </div>
+            <button id="disableInGamesSwitch" class="switch-btn${s.disableInGames ? " is-on" : ""}" role="switch" aria-checked="${s.disableInGames}">
+              <span class="switch-knob"></span>
             </button>
           </div>
         </div>
@@ -1723,6 +1768,14 @@ function bindGeneralSettingsEvents() {
         nextScope === "desktop_only" ? t("已切换为仅桌面呼出") : t("已切换为全局任意界面呼出")
       );
     });
+  });
+
+  document.getElementById("disableInGamesSwitch")?.addEventListener("click", () => {
+    const next = !state.settings.disableInGames;
+    void commitSettings(
+      { ...state.settings, disableInGames: next },
+      next ? t("已开启游戏防误触（游戏中按快捷键不弹出）") : t("已关闭游戏防误触")
+    );
   });
 
   document.getElementById("autoStartSwitch")?.addEventListener("click", () => {
@@ -1932,6 +1985,11 @@ function bindGlobalEvents() {
   dom.railToggleIcon.innerHTML = kubaiIcon("chevronRight", 16);
   dom.railToggleBtn.addEventListener("click", () => toggleRail());
   dom.railEdgeHandle.addEventListener("click", () => toggleRail());
+  dom.islandShell.querySelector(".rail-wrap")?.addEventListener("transitionend", (e) => {
+    if ((e as TransitionEvent).propertyName === "width") {
+      updateRailActivePill();
+    }
+  });
 
   // Clicking outside context menu or folder customizer closes them
   dom.islandShell.addEventListener("mousedown", (e) => {
@@ -2165,7 +2223,7 @@ async function boot() {
     changeLanguage(state.settings.language);
     if (state.settings.autoCheck && deskApi.isNative()) void checkUpdate();
     state.hotkeyError = bootData.hotkeyError || "";
-    state.appVersion = bootData.appVersion || "1.1.0-beta.1";
+    state.appVersion = bootData.appVersion || "1.1.0";
     applyTheme(bootData.theme);
     toggleRail(bootData.settings.railExpanded, false);
 

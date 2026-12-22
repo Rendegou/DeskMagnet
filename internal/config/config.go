@@ -42,6 +42,7 @@ type Settings struct {
 	AutoCheck            bool        `json:"autoCheck"`
 	Hotkey               string      `json:"hotkey"`
 	HotkeyScope          HotkeyScope `json:"hotkeyScope"`
+	DisableInGames       bool        `json:"disableInGames"`
 	AutoStart            bool        `json:"autoStart"`
 	Theme                ThemeMode   `json:"theme"`
 	IconStyle            IconStyle   `json:"iconStyle"`
@@ -58,6 +59,7 @@ func DefaultSettings() Settings {
 		Language: "zh", AutoCheck: true,
 		Hotkey:               "Alt+Space",
 		HotkeyScope:          ScopeDesktopOnly,
+		DisableInGames:       true,
 		AutoStart:            false,
 		Theme:                ThemeSystem,
 		IconStyle:            IconStyleMagnet,

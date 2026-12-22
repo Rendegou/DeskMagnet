@@ -11,15 +11,15 @@ import (
 
 func TestBindingUpdatesAndSuspension(t *testing.T) {
 	m := &Manager{}
-	if err := m.Update(" shift + Ctrl + k ", config.ScopeGlobal); err != nil {
+	if err := m.Update(" shift + Ctrl + k ", config.ScopeGlobal, true); err != nil {
 		t.Fatal(err)
 	}
-	if m.binding.Raw != "Ctrl+Shift+K" {
+	if m.binding.Raw != "Ctrl+Shift+K" || !m.disableInGames {
 		t.Fatalf("%+v", m.binding)
 	}
 	old := m.binding
 	for _, invalid := range []string{"", "Ctrl+Alt", "Win+A+B", "F13", "F0", "7", "🖱"} {
-		if err := m.Update(invalid, config.ScopeDesktopOnly); err == nil || m.binding != old || m.scope != config.ScopeGlobal {
+		if err := m.Update(invalid, config.ScopeDesktopOnly, false); err == nil || m.binding != old || m.scope != config.ScopeGlobal || !m.disableInGames {
 			t.Fatalf("invalid update changed binding: %s", invalid)
 		}
 	}
@@ -32,7 +32,7 @@ func TestBindingUpdatesAndSuspension(t *testing.T) {
 	for _, binding := range []string{"Alt+Space", "Ctrl+F12", "Shift+Tab"} {
 		wg.Go(func() {
 			for range 1000 {
-				if err := m.Update(binding, config.ScopeGlobal); err != nil {
+				if err := m.Update(binding, config.ScopeGlobal, true); err != nil {
 					t.Error(err)
 					return
 				}

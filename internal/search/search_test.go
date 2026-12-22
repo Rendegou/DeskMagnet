@@ -86,3 +86,49 @@ func TestSearchLatencyUnder1msFor1000Entries(t *testing.T) {
 		t.Errorf("search too slow: %v", avg)
 	}
 }
+
+func TestSearchBilingualAliasesAndLowNoiseShortQueries(t *testing.T) {
+	eng := NewEngine()
+	eng.Rebuild(desktop.Snapshot{
+		Items: []desktop.DesktopItem{
+			{ID: "isaac", Name: "The Binding of Isaac Rebirth", Kind: desktop.KindApp, Category: "game", TargetPath: "steam://rungameid/250900"},
+			{ID: "hades", Name: "Hades", Kind: desktop.KindApp, Category: "game", TargetPath: "steam://rungameid/1145360"},
+			{ID: "vscode", Name: "Visual Studio Code", Kind: desktop.KindApp, Category: "dev", TargetPath: `C:\Apps\Code.exe`},
+			{ID: "feishu", Name: "飞书", Kind: desktop.KindApp, Category: "daily", TargetPath: `C:\Apps\Feishu.exe`},
+			{ID: "wanmei", Name: "完美世界竞技平台", Kind: desktop.KindApp, Category: "game", TargetPath: `C:\Apps\PWA.exe`},
+			{ID: "leishen", Name: "雷神加速器", Kind: desktop.KindApp, Category: "game", TargetPath: `C:\Apps\Leigod.exe`},
+			{ID: "chrome", Name: "Google Chrome", Kind: desktop.KindApp, Category: "daily", TargetPath: `C:\Apps\chrome.exe`},
+			{ID: "clash", Name: "FlClash", Kind: desktop.KindApp, Category: "daily", TargetPath: `C:\Apps\FlClash.exe`},
+		},
+	})
+
+	// 1. Chinese alias & Pinyin search for English-only Steam game
+	for _, q := range []string{"以撒", "以撒的结合", "yisa", "ys"} {
+		res := eng.Query("all", "all", q)
+		if len(res.Items) == 0 || res.Items[0].ID != "isaac" {
+			t.Fatalf("query %q expected top result 'isaac', got %+v", q, res.Items)
+		}
+	}
+
+	// 2. Other bilingual aliases
+	if res := eng.Query("all", "all", "哈迪斯"); len(res.Items) == 0 || res.Items[0].ID != "hades" {
+		t.Fatalf("query 哈迪斯 expected hades, got %+v", res.Items)
+	}
+	if res := eng.Query("all", "all", "谷歌"); len(res.Items) == 0 || res.Items[0].ID != "chrome" {
+		t.Fatalf("query 谷歌 expected chrome, got %+v", res.Items)
+	}
+	if res := eng.Query("all", "all", "梯子"); len(res.Items) == 0 || res.Items[0].ID != "clash" {
+		t.Fatalf("query 梯子 expected clash, got %+v", res.Items)
+	}
+
+	// 3. Short query "is" ranks word-boundary "Isaac" #1 and does NOT falsely match feishu/wanmei/leishen
+	res := eng.Query("all", "all", "is")
+	if len(res.Items) == 0 || res.Items[0].ID != "isaac" {
+		t.Fatalf("query 'is' expected 'isaac' at #1, got %+v", res.Items)
+	}
+	for _, it := range res.Items {
+		if it.ID == "feishu" || it.ID == "wanmei" || it.ID == "leishen" {
+			t.Fatalf("query 'is' produced cross-syllable false positive: %s (%s)", it.ID, it.Name)
+		}
+	}
+}
