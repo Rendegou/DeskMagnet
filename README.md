@@ -1,21 +1,35 @@
-<img src="resources/icon.png" width="72" alt="DeskMagnet">
+<p align="center"><img src="resources/icon.png" width="76" alt=""></p>
+<h1 align="center">DeskMagnet</h1>
+<p align="center">简体中文 · <a href="README.en.md">English</a></p>
 
-# DeskMagnet
+<p align="center">按 <kbd>Alt</kbd> + <kbd>Space</kbd> 打开 Windows 桌面面板，输入拼音首字母查找应用和文件。</p>
+<p align="center">
+  <a href="https://github.com/Rendegou/DeskMagnet/releases/latest">下载稳定版</a> ·
+  <a href="https://github.com/Rendegou/DeskMagnet/releases">全部版本</a> ·
+  <a href="https://github.com/Rendegou/DeskMagnet/actions/workflows/windows.yml">Windows 构建</a> ·
+  <a href="LICENSE">MIT</a>
+</p>
 
-[![Windows build](https://github.com/Rendegou/DeskMagnet/actions/workflows/windows.yml/badge.svg)](https://github.com/Rendegou/DeskMagnet/actions/workflows/windows.yml) · [MIT](LICENSE) · [产品完成度评估](docs/product-readiness.md)
+把常用应用置顶，给文件夹加上颜色、简称或 Emoji。你在面板里调整分类和顺序，桌面上的原文件留在原处。
 
-用一个快捷键打开 Windows 桌面。把常用软件置顶，给文件夹贴上颜色和简称，或者直接输入拼音首字母找文件。分类和置顶只改变面板里的显示方式，原文件留在原处。
+## 快速开始
 
-**Windows x64 · v1.0.0**　[下载安装包](https://github.com/Rendegou/DeskMagnet/releases/download/v1.0.0/deskmagnet-setup-1.0.0-amd64.exe)　·　[下载免安装 ZIP](https://github.com/Rendegou/DeskMagnet/releases/download/v1.0.0/DeskMagnet-1.0.0-windows-amd64.zip)　·　[SHA-256](https://github.com/Rendegou/DeskMagnet/releases/download/v1.0.0/SHA256SUMS.txt)　·　[发布验证记录](docs/release-1.0.0.md)
+1. 在 Windows x64 上安装 WebView2 运行时。从 [Releases](https://github.com/Rendegou/DeskMagnet/releases) 下载 EXE 安装包，或完整解压免安装 ZIP 后运行 `DeskMagnet.exe`。两种版本共用当前用户的设置。
+2. 单击桌面空白处，按 **Alt + Space**。默认仅在桌面前台响应，也能从系统托盘打开，或在偏好设置里改为全局快捷键。
+3. 按 **/** 聚焦搜索框。比如输入 `wx` 找“微信”，输入 `java pdf` 筛选文件。用 **↑ / ↓** 选择，**Enter** 打开，**Esc** 返回或收起。
+4. 右键点击磁贴可置顶、归类或定位原文件。新项目会出现在待整理栏。
 
-## 从下载到第一次搜索
+## 语言与更新
 
-1. 从上方选择一种下载方式，也可到 [Releases](https://github.com/Rendegou/DeskMagnet/releases) 查看版本说明。请确认系统已安装 WebView2 运行时。
-2. 安装版直接运行下载的 EXE。免安装版请完整解压 ZIP，再运行其中的 `DeskMagnet.exe`。两个版本共用当前用户的应用配置。
-3. 单击桌面空白处，按 **Alt + Space** 切换面板。默认只在桌面前台响应，设置中可改为全局。也可以从系统托盘唤起。
-4. 按 **/** 聚焦搜索。桌面有“微信”快捷方式时，输入 `wx` 试试。用 **↑ / ↓** 选择，**Enter** 打开。**Esc** 依次退出菜单、清空搜索、返回首页或收起面板。
+从 **v1.1.0-beta.1** 起，在 **偏好设置 → 语言与更新** 中选择简体中文或 English。界面和托盘菜单立即切换，文件名与自定义标签保持原样。v1.0.0 用户需要先手动安装支持更新的版本。
 
-安装包和主程序未做代码签名。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 文件名` 与同一版本的 `SHA256SUMS.txt` 核对下载内容。
+![语言与更新页面，演示数据](docs/updates-zh.png)
+
+*图中版本、更新说明和包大小为演示数据。实际可下载版本以 Releases 为准。*
+
+启动时默认向 GitHub 检查新版本，可关闭自动检查。正式版只接收正式更新，测试版也会检查预发布版本。点击 **下载更新** 后可以继续使用，校验通过后点击 **立即重启安装**。程序目录需要可写，更新时只替换 `DeskMagnet.exe`。
+
+安装包和主程序未做代码签名。手动下载时，可用 `Get-FileHash -Algorithm SHA256 文件名` 与同一版本的 `SHA256SUMS.txt` 核对。应用内更新会核对 GitHub 提供的 ZIP 大小和 SHA-256，校验失败会停止安装。
 
 ## 桌面和数据
 
@@ -46,6 +60,8 @@ pnpm run build
 MyGo 会生成 TypeScript 绑定、检查类型、构建前端和 Windows 程序。`build/windows-amd64/` 是编译输出，`artifacts/` 存放安装包、免安装 ZIP 和校验文件。只运行 `pnpm run dev:web` 时使用空的预览数据。
 
 [GitHub Actions](.github/workflows/windows.yml) 在推送到 main、向 main 提交 PR、推送 v 开头的标签或手动触发时执行。构建结果作为工作流附件保存，不会自动创建正式 Release。
+
+发布更新时，用与应用版本一致的 `v<版本号>` 标签，并上传打包脚本生成的 `DeskMagnet-<版本号>-windows-amd64.zip`。发布说明可用 `## 简体中文` 和 `## English` 分节。
 
 ## 协作与许可
 

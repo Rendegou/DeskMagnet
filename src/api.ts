@@ -10,6 +10,8 @@ import type {
 } from "./types";
 
 const FALLBACK_SETTINGS: Settings = {
+  language: "zh",
+  autoCheck: true,
   hotkey: "Alt+Space",
   hotkeyScope: "desktop_only",
   autoStart: false,
@@ -36,7 +38,7 @@ function createPreviewBootstrap(): BootstrapPayload {
     theme: { mode: "system", resolved: dark ? "dark" : "light" },
     hotkeyActive: true,
     platform: "windows",
-    appVersion: "1.0.0",
+    appVersion: "1.1.0-beta.1",
     folderColors: [],
   };
 }

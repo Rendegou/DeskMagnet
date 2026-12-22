@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"log"
 	"math"
+	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -40,14 +41,14 @@ type ThemeState struct {
 
 // BootstrapPayload delivers everything the frontend needs in a single IPC call on boot.
 type BootstrapPayload struct {
-	Snapshot      desktop.Snapshot `json:"snapshot"`
-	Settings      config.Settings  `json:"settings"`
-	Theme         ThemeState       `json:"theme"`
-	HotkeyActive  bool             `json:"hotkeyActive"`
-	HotkeyError   string           `json:"hotkeyError,omitempty"`
-	Platform      string           `json:"platform"`
-	AppVersion    string           `json:"appVersion"`
-	FolderColors  []ColorOption    `json:"folderColors"`
+	Snapshot     desktop.Snapshot `json:"snapshot"`
+	Settings     config.Settings  `json:"settings"`
+	Theme        ThemeState       `json:"theme"`
+	HotkeyActive bool             `json:"hotkeyActive"`
+	HotkeyError  string           `json:"hotkeyError,omitempty"`
+	Platform     string           `json:"platform"`
+	AppVersion   string           `json:"appVersion"`
+	FolderColors []ColorOption    `json:"folderColors"`
 }
 
 // ColorOption describes a matte folder palette option.
@@ -163,9 +164,9 @@ func (s *DeskService) EmptyRecycleBin() (bool, error) {
 	res, err := mygo.Dialog.Message(mygo.MessageOptions{
 		Parent:             s.app.win,
 		Type:               mygo.MessageWarning,
-		Message:            "永久清空回收站？",
-		Detail:             "回收站内当前共有待清理项目，清空后将无法恢复。",
-		Buttons:            []string{"取消", "清空回收站"},
+		Message:            s.app.localize("永久清空回收站？", "Permanently empty the Recycle Bin?"),
+		Detail:             s.app.localize("回收站内当前共有待清理项目，清空后将无法恢复。", "All items in the Recycle Bin will be permanently deleted."),
+		Buttons:            []string{s.app.localize("取消", "Cancel"), s.app.localize("清空回收站", "Empty Recycle Bin")},
 		DestructiveButtons: []int{1},
 	})
 	if err != nil || res.Button != 1 {
@@ -293,9 +294,9 @@ func (s *DeskService) TrashItem(id string) (bool, error) {
 	res, err := mygo.Dialog.Message(mygo.MessageOptions{
 		Parent:             s.app.win,
 		Type:               mygo.MessageWarning,
-		Message:            "将“" + name + "”移至回收站？",
-		Detail:             "该操作会移动桌面上的原始文件到系统回收站，可随时从回收站还原。",
-		Buttons:            []string{"取消", "移至回收站"},
+		Message:            s.app.localize("将“", "Move “") + name + s.app.localize("”移至回收站？", "” to the Recycle Bin?"),
+		Detail:             s.app.localize("该操作会移动桌面上的原始文件到系统回收站，可随时从回收站还原。", "The original desktop item will move to the Recycle Bin. You can restore it from there."),
+		Buttons:            []string{s.app.localize("取消", "Cancel"), s.app.localize("移至回收站", "Move to Recycle Bin")},
 		DestructiveButtons: []int{1},
 	})
 	if err != nil || res.Button != 1 {
@@ -312,9 +313,22 @@ func (s *DeskService) Quit() {
 	mygo.App.Quit()
 }
 
+func (a *DeskApp) localize(zh, en string) string {
+	if a.store.Settings().Language == "en" {
+		return en
+	}
+	return zh
+}
+
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--apply-update" {
+		if err := applyUpdate(); err != nil {
+			log.Print(err)
+		}
+		return
+	}
 	mygo.App.SetName("DeskMagnet")
-	mygo.App.SetVersion("1.0.0")
+	mygo.App.SetVersion("1.1.0-beta.1")
 
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
@@ -483,6 +497,13 @@ func (a *DeskApp) onReady() {
 }
 
 func (a *DeskApp) cleanup() {
+	// Do not block shutdown on a pending network request.
+	if updates.TryLock() {
+		if updates.staged != "" {
+			os.Remove(updates.staged)
+		}
+		updates.Unlock()
+	}
 	a.watchMu.Lock()
 	if a.watchCancel != nil {
 		a.watchCancel()
@@ -627,7 +648,7 @@ func (a *DeskApp) resetWindowPosition() {
 	a.win.SetSize(winW, winH)
 	a.win.SetPosition(d.WorkArea.X+(d.WorkArea.Width-winW)/2, d.WorkArea.Y+4)
 	a.programmaticMove.Store(false)
-	_ = EventToast.Emit(a.win, "已重置到顶部居中位置")
+	_ = EventToast.Emit(a.win, a.localize("已重置到顶部居中位置", "Position reset to top center"))
 }
 
 func (a *DeskApp) hidePanelAnimated() {
@@ -906,14 +927,14 @@ func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool)
 		return
 	}
 
-	pinLabel := "置顶磁贴"
+	pinLabel := a.localize("置顶磁贴", "Pin tile")
 	if isPinned {
-		pinLabel = "取消置顶"
+		pinLabel = a.localize("取消置顶", "Unpin")
 	}
 
 	menuItems := []*mygo.MenuItem{
 		{
-			Label: "打开",
+			Label: a.localize("打开", "Open"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				go func() {
 					if isFolder {
@@ -925,7 +946,7 @@ func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool)
 			},
 		},
 		{
-			Label: "在资源管理器中定位",
+			Label: a.localize("在资源管理器中定位", "Show in Explorer"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				go func() {
 					_ = mygo.Shell.RevealItem(targetPath)
@@ -944,9 +965,9 @@ func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool)
 					_, _ = a.rescanAndBroadcast(true)
 					if a.win != nil {
 						if pinned {
-							_ = EventToast.Emit(a.win, "已置顶 · "+targetName)
+							_ = EventToast.Emit(a.win, a.localize("已置顶 · ", "Pinned · ")+targetName)
 						} else {
-							_ = EventToast.Emit(a.win, "已取消置顶 · "+targetName)
+							_ = EventToast.Emit(a.win, a.localize("已取消置顶 · ", "Unpinned · ")+targetName)
 						}
 					}
 				}()
@@ -956,7 +977,7 @@ func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool)
 
 	if isFolder {
 		menuItems = append(menuItems, &mygo.MenuItem{
-			Label: "自定义贴纸 / 简称与颜色…",
+			Label: a.localize("自定义贴纸 / 简称与颜色…", "Customize label and color…"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if a.win != nil {
 					_ = EventEditFolderStyle.Emit(a.win, id)
@@ -964,8 +985,8 @@ func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool)
 			},
 		})
 		colorNames := map[string]string{
-			"coral": "珊瑚红", "blue": "晴空蓝", "amber": "琥珀黄", "emerald": "翡翠绿",
-			"slate": "石板灰", "violet": "紫罗兰", "sky": "天青蓝", "rose": "玫瑰粉",
+			"coral": a.localize("珊瑚红", "Coral"), "blue": a.localize("晴空蓝", "Blue"), "amber": a.localize("琥珀黄", "Amber"), "emerald": a.localize("翡翠绿", "Emerald"),
+			"slate": a.localize("石板灰", "Slate"), "violet": a.localize("紫罗兰", "Violet"), "sky": a.localize("天青蓝", "Sky"), "rose": a.localize("玫瑰粉", "Rose"),
 		}
 		var colorSub []*mygo.MenuItem
 		for _, p := range desktop.PaletteKeys() {
@@ -983,17 +1004,17 @@ func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool)
 			})
 		}
 		menuItems = append(menuItems, &mygo.MenuItem{
-			Label:   "文件夹磁贴颜色",
+			Label:   a.localize("文件夹磁贴颜色", "Folder color"),
 			Submenu: colorSub,
 		})
 	} else {
 		cats := []struct{ id, label string }{
-			{"dev", "开发"},
+			{"dev", a.localize("开发", "Dev")},
 			{"ai", "AI"},
-			{"daily", "日常"},
-			{"game", "游戏"},
-			{"file", "文件"},
-			{"auto", "恢复自动分类"},
+			{"daily", a.localize("日常", "Daily")},
+			{"game", a.localize("游戏", "Games")},
+			{"file", a.localize("文件", "Files")},
+			{"auto", a.localize("恢复自动分类", "Restore automatic category")},
 		}
 		var catSub []*mygo.MenuItem
 		for _, c := range cats {
@@ -1007,14 +1028,14 @@ func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool)
 						_ = a.store.SetCategory(id, cat.id)
 						_, _ = a.rescanAndBroadcast(true)
 						if a.win != nil {
-							_ = EventToast.Emit(a.win, "已分类至 · "+cat.label)
+							_ = EventToast.Emit(a.win, a.localize("已分类至 · ", "Categorized · ")+cat.label)
 						}
 					}()
 				},
 			})
 		}
 		menuItems = append(menuItems, &mygo.MenuItem{
-			Label:   "归类到",
+			Label:   a.localize("归类到", "Move to category"),
 			Submenu: catSub,
 		})
 	}
@@ -1022,16 +1043,16 @@ func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool)
 	menuItems = append(menuItems,
 		mygo.Separator(),
 		&mygo.MenuItem{
-			Label: "复制完整路径",
+			Label: a.localize("复制完整路径", "Copy full path"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				mygo.Clipboard.WriteText(targetPath)
 				if a.win != nil {
-					_ = EventToast.Emit(a.win, "已复制路径")
+					_ = EventToast.Emit(a.win, a.localize("已复制路径", "Path copied"))
 				}
 			},
 		},
 		&mygo.MenuItem{
-			Label: "移至回收站…",
+			Label: a.localize("移至回收站…", "Move to Recycle Bin…"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				go func() {
 					a.menuOpen.Add(1)
@@ -1039,9 +1060,9 @@ func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool)
 					res, err := mygo.Dialog.Message(mygo.MessageOptions{
 						Parent:             a.win,
 						Type:               mygo.MessageWarning,
-						Message:            "将“" + targetName + "”移至回收站？",
-						Detail:             "该操作会移动桌面上的原始文件到系统回收站，可随时从回收站还原。",
-						Buttons:            []string{"取消", "移至回收站"},
+						Message:            a.localize("将“", "Move “") + targetName + a.localize("”移至回收站？", "” to the Recycle Bin?"),
+						Detail:             a.localize("该操作会移动桌面上的原始文件到系统回收站，可随时从回收站还原。", "The original desktop item will move to the Recycle Bin. You can restore it from there."),
+						Buttons:            []string{a.localize("取消", "Cancel"), a.localize("移至回收站", "Move to Recycle Bin")},
 						DestructiveButtons: []int{1},
 					})
 					if err != nil || res.Button != 1 {
@@ -1049,13 +1070,13 @@ func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool)
 					}
 					if err := mygo.Shell.TrashItem(targetPath); err != nil {
 						if a.win != nil {
-							_ = EventToast.Emit(a.win, "移除失败 · "+err.Error())
+							_ = EventToast.Emit(a.win, a.localize("移除失败 · ", "Could not remove · ")+err.Error())
 						}
 						return
 					}
 					_, _ = a.rescanAndBroadcast(true)
 					if a.win != nil {
-						_ = EventToast.Emit(a.win, "已移至回收站 · "+targetName)
+						_ = EventToast.Emit(a.win, a.localize("已移至回收站 · ", "Moved to Recycle Bin · ")+targetName)
 					}
 				}()
 			},
@@ -1076,7 +1097,7 @@ func (a *DeskApp) setupTray() {
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:      "deskmagnet-tray",
 		Icon:    generateTrayIconPNG(),
-		ToolTip: "DeskMagnet · 顶浮岛桌面管理器",
+		ToolTip: a.localize("DeskMagnet · 顶浮岛桌面管理器", "DeskMagnet · Desktop launcher"),
 	})
 	if err != nil {
 		log.Printf("tray init: %v", err)
@@ -1087,12 +1108,12 @@ func (a *DeskApp) setupTray() {
 	cfg := a.store.Settings()
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{
-			ID:      "toggle",
-			Label:   "唤起 / 收起浮岛 (" + cfg.Hotkey + ")",
-			Click:   func(*mygo.MenuItem, *mygo.Window) { a.togglePanel() },
+			ID:    "toggle",
+			Label: a.localize("唤起 / 收起浮岛 (", "Toggle panel (") + cfg.Hotkey + ")",
+			Click: func(*mygo.MenuItem, *mygo.Window) { a.togglePanel() },
 		},
 		{
-			Label: "刷新桌面索引",
+			ID: "refresh", Label: a.localize("刷新桌面索引", "Refresh desktop index"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				go func() {
 					_, _ = a.rescanAndBroadcast(true)
@@ -1102,7 +1123,7 @@ func (a *DeskApp) setupTray() {
 		mygo.Separator(),
 		{
 			ID:      "autostart",
-			Label:   "开机自启动",
+			Label:   a.localize("开机自启动", "Run at startup"),
 			Type:    mygo.MenuItemCheckbox,
 			Checked: cfg.AutoStart,
 			Click: func(it *mygo.MenuItem, _ *mygo.Window) {
@@ -1115,7 +1136,7 @@ func (a *DeskApp) setupTray() {
 		},
 		{
 			ID:      "hideicons",
-			Label:   "隐藏系统桌面图标",
+			Label:   a.localize("隐藏系统桌面图标", "Hide desktop icons"),
 			Type:    mygo.MenuItemCheckbox,
 			Checked: cfg.HideDesktopIcons,
 			Click: func(it *mygo.MenuItem, _ *mygo.Window) {
@@ -1128,7 +1149,7 @@ func (a *DeskApp) setupTray() {
 		},
 		mygo.Separator(),
 		{
-			Label: "退出 DeskMagnet",
+			ID: "quit", Label: a.localize("退出 DeskMagnet", "Quit DeskMagnet"),
 			Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() },
 		},
 	})
@@ -1140,8 +1161,21 @@ func (a *DeskApp) syncTrayState(cfg config.Settings) {
 	if a.trayMnu == nil {
 		return
 	}
+	if a.tray != nil {
+		a.tray.SetToolTip(a.localize("DeskMagnet · 顶浮岛桌面管理器", "DeskMagnet · Desktop launcher"))
+	}
+	for id, label := range map[string]string{
+		"refresh":   a.localize("刷新桌面索引", "Refresh desktop index"),
+		"autostart": a.localize("开机自启动", "Run at startup"),
+		"hideicons": a.localize("隐藏系统桌面图标", "Hide desktop icons"),
+		"quit":      a.localize("退出 DeskMagnet", "Quit DeskMagnet"),
+	} {
+		if it := a.trayMnu.ItemByID(id); it != nil {
+			it.SetLabel(label)
+		}
+	}
 	if it := a.trayMnu.ItemByID("toggle"); it != nil {
-		it.SetLabel("唤起 / 收起浮岛 (" + cfg.Hotkey + ")")
+		it.SetLabel(a.localize("唤起 / 收起浮岛 (", "Toggle panel (") + cfg.Hotkey + ")")
 	}
 	if it := a.trayMnu.ItemByID("autostart"); it != nil {
 		it.SetChecked(cfg.AutoStart)

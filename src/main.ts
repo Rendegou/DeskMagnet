@@ -1,4 +1,6 @@
 import "./styles/main.css";
+import { changeLanguage, t } from "./i18n";
+import { checkUpdate, renderUpdates } from "./updates";
 import { deskApi } from "./api";
 import {
   HOME_ICON,
@@ -31,18 +33,18 @@ const CUSTOMIZER_EMOJIS = [
 ];
 
 const FOLDER_PALETTE = [
-  { key: "coral", name: "珊瑚红", color: "#EF6461", dark: "#C84340" },
-  { key: "terracotta", name: "赤陶橙", color: "#E07A5F", dark: "#BA5A41" },
-  { key: "amber", name: "琥珀金", color: "#F59E0B", dark: "#D97706" },
-  { key: "sage", name: "鼠尾草", color: "#52B788", dark: "#3B946B" },
-  { key: "emerald", name: "翡翠绿", color: "#10B981", dark: "#059669" },
-  { key: "sky", name: "天青蓝", color: "#0EA5E9", dark: "#0284C7" },
-  { key: "blue", name: "晴空蓝", color: "#3B82F6", dark: "#2563EB" },
-  { key: "indigo", name: "靛蓝", color: "#6366F1", dark: "#4F46E5" },
-  { key: "violet", name: "紫罗兰", color: "#8B5CF6", dark: "#7C3AED" },
-  { key: "rose", name: "蔷薇粉", color: "#EC4899", dark: "#DB2777" },
-  { key: "sand", name: "暖沙棕", color: "#C2A878", dark: "#9E8457" },
-  { key: "slate", name: "石板灰", color: "#64748B", dark: "#475569" },
+  { key: "coral", get name() { return t("珊瑚红"); }, color: "#EF6461", dark: "#C84340" },
+  { key: "terracotta", get name() { return t("赤陶橙"); }, color: "#E07A5F", dark: "#BA5A41" },
+  { key: "amber", get name() { return t("琥珀金"); }, color: "#F59E0B", dark: "#D97706" },
+  { key: "sage", get name() { return t("鼠尾草"); }, color: "#52B788", dark: "#3B946B" },
+  { key: "emerald", get name() { return t("翡翠绿"); }, color: "#10B981", dark: "#059669" },
+  { key: "sky", get name() { return t("天青蓝"); }, color: "#0EA5E9", dark: "#0284C7" },
+  { key: "blue", get name() { return t("晴空蓝"); }, color: "#3B82F6", dark: "#2563EB" },
+  { key: "indigo", get name() { return t("靛蓝"); }, color: "#6366F1", dark: "#4F46E5" },
+  { key: "violet", get name() { return t("紫罗兰"); }, color: "#8B5CF6", dark: "#7C3AED" },
+  { key: "rose", get name() { return t("蔷薇粉"); }, color: "#EC4899", dark: "#DB2777" },
+  { key: "sand", get name() { return t("暖沙棕"); }, color: "#C2A878", dark: "#9E8457" },
+  { key: "slate", get name() { return t("石板灰"); }, color: "#64748B", dark: "#475569" },
 ];
 
 function matteHexFromHue(hue: number): string {
@@ -80,27 +82,27 @@ function hueFromHex(hex: string): number {
 }
 
 const INBOX_CATEGORIES = [
-  { id: "dev", label: "开发" },
+  { id: "dev", get label() { return t("开发"); } },
   { id: "ai", label: "AI" },
-  { id: "daily", label: "日常" },
-  { id: "game", label: "游戏" },
-  { id: "file", label: "文件" },
+  { id: "daily", get label() { return t("日常"); } },
+  { id: "game", get label() { return t("游戏"); } },
+  { id: "file", get label() { return t("文件"); } },
 ] as const;
 
 const CATEGORIES = [
-  { id: "all", label: "全部" },
-  { id: "dev", label: "开发" },
+  { id: "all", get label() { return t("全部"); } },
+  { id: "dev", get label() { return t("开发"); } },
   { id: "ai", label: "AI" },
-  { id: "daily", label: "日常" },
-  { id: "game", label: "游戏" },
-  { id: "file", label: "文件" },
-  { id: "folder", label: "文件夹" },
+  { id: "daily", get label() { return t("日常"); } },
+  { id: "game", get label() { return t("游戏"); } },
+  { id: "file", get label() { return t("文件"); } },
+  { id: "folder", get label() { return t("文件夹"); } },
 ] as const;
 
 const SYSTEM_ITEMS = [
-  { id: "pc" as const, name: "此电脑", icon: SYS_ICONS.pc },
-  { id: "explorer" as const, name: "资源管理器", icon: SYS_ICONS.explorer },
-  { id: "recycle" as const, name: "回收站", icon: SYS_ICONS.recycle },
+  { id: "pc" as const, get name() { return t("此电脑"); }, icon: SYS_ICONS.pc },
+  { id: "explorer" as const, get name() { return t("资源管理器"); }, icon: SYS_ICONS.explorer },
+  { id: "recycle" as const, get name() { return t("回收站"); }, icon: SYS_ICONS.recycle },
 ];
 
 const HOTKEY_PRESETS = ["Alt+Space", "Ctrl+K", "Alt+Q", "F1"];
@@ -110,7 +112,7 @@ interface AppState {
   railExpanded: boolean;
   railPage: number;
   activeView: string; // "all" | folder.id | "__settings__"
-  settingsTab: "general" | "appearance";
+  settingsTab: "general" | "appearance" | "updates";
   category: string;
   query: string;
   page: number;
@@ -152,6 +154,8 @@ const state: AppState = {
   },
   results: [],
   settings: {
+    language: "zh",
+    autoCheck: true,
     hotkey: "Alt+Space",
     hotkeyScope: "desktop_only",
     autoStart: false,
@@ -165,7 +169,7 @@ const state: AppState = {
   },
   theme: { mode: "system", resolved: "light" },
   hotkeyError: "",
-  appVersion: "1.0.0",
+  appVersion: "1.1.0-beta.1",
 };
 
 const dom = {
@@ -248,7 +252,7 @@ function renderRail(slideDir: -1 | 0 | 1 = 0, useFlip = false) {
   dom.railHomeSlot.innerHTML = "";
   const homeBtn = createRailButton({
     id: "all",
-    name: "全部桌面",
+    get name() { return t("全部桌面"); },
     count: state.snapshot.items.length,
     iconHtml: HOME_ICON,
     idx: 0,
@@ -309,11 +313,11 @@ function renderRail(slideDir: -1 | 0 | 1 = 0, useFlip = false) {
   if (pages > 1) {
     dom.railPager.hidden = false;
     dom.railPager.innerHTML = `
-      <button class="rail-page-btn" id="railPrevBtn" title="上一页文件夹" ${state.railPage === 0 ? "disabled" : ""}>
+      <button class="rail-page-btn" id="railPrevBtn" title="${t("上一页文件夹")}" ${state.railPage === 0 ? "disabled" : ""}>
         ${kubaiIcon("chevronUp", 14)}
       </button>
       <span class="rail-page-label">${state.railPage + 1}/${pages}</span>
-      <button class="rail-page-btn" id="railNextBtn" title="下一页文件夹" ${state.railPage >= pages - 1 ? "disabled" : ""}>
+      <button class="rail-page-btn" id="railNextBtn" title="${t("下一页文件夹")}" ${state.railPage >= pages - 1 ? "disabled" : ""}>
         ${kubaiIcon("chevronDown", 14)}
       </button>
     `;
@@ -346,7 +350,7 @@ function createRailButton(opts: {
   btn.style.setProperty("--i", String(opts.idx));
   const freqHtml =
     opts.isFolder && opts.launchCount > 0
-      ? `<span class="rail-freq-pill" title="已打开 ${opts.launchCount} 次">${opts.launchCount > 99 ? "99+" : opts.launchCount}</span>`
+      ? `<span class="rail-freq-pill" title="${t("已打开")} ${opts.launchCount} ${t("次")}">${opts.launchCount > 99 ? "99+" : opts.launchCount}</span>`
       : "";
   btn.innerHTML = `
     <span class="rail-icon-slot">
@@ -373,7 +377,7 @@ function createRailButton(opts: {
       openContextMenu(e.clientX, e.clientY, opts.id, true);
     });
   }
-  bindTooltip(btn, opts.isFolder ? `${opts.name}（右键自定义贴纸）` : opts.name);
+  bindTooltip(btn, opts.isFolder ? `${opts.name}${t("（右键自定义贴纸）")}` : opts.name);
   return btn;
 }
 
@@ -391,7 +395,7 @@ function renderRailSystem(baseIndex: number) {
       </span>
     `;
     btn.addEventListener("click", () => {
-      showToast(`正在打开 · ${sys.name}`);
+      showToast(`${t("正在打开")} · ${sys.name}`);
       void deskApi.openSystem(sys.id);
     });
     btn.addEventListener("contextmenu", (e) => {
@@ -399,7 +403,7 @@ function renderRailSystem(baseIndex: number) {
       e.stopPropagation();
       void openSystemContextMenu(e.clientX, e.clientY, sys.id);
     });
-    bindTooltip(btn, `${sys.name}（右键常用功能）`);
+    bindTooltip(btn, `${sys.name}${t("（右键常用功能）")}`);
     dom.railSystem.appendChild(btn);
   });
 
@@ -411,7 +415,7 @@ function renderRailSystem(baseIndex: number) {
   settingsBtn.innerHTML = `
     <span class="rail-icon-slot">${SYS_ICONS.settings}</span>
     <span class="rail-item-meta">
-      <span class="rail-item-title">偏好设置</span>
+      <span class="rail-item-title">${t("偏好设置")}</span>
     </span>
   `;
   settingsBtn.addEventListener("click", () => {
@@ -421,7 +425,7 @@ function renderRailSystem(baseIndex: number) {
       selectView("__settings__");
     }
   });
-  bindTooltip(settingsBtn, "偏好设置");
+  bindTooltip(settingsBtn, t("偏好设置"));
   dom.railSystem.appendChild(settingsBtn);
 }
 
@@ -495,7 +499,7 @@ function renderEnamelPaletteMarkup(activeKey: string, activeHex: string): string
 
   return `
     <div class="ctx-section-head">
-      <span>冰箱贴色盘</span>
+      <span>${t("冰箱贴色盘")}</span>
       <span class="ctx-color-name" data-color-preview-name>${escapeHtml(label)}</span>
     </div>
     <div class="enamel-palette">
@@ -511,7 +515,7 @@ function renderEnamelPaletteMarkup(activeKey: string, activeHex: string): string
         </button>`;
       }).join("")}
     </div>
-    <div class="hue-bar-wrap" title="拖动自由调配哑光色相">
+    <div class="hue-bar-wrap" title="${t("拖动自由调配哑光色相")}">
       <input type="range" class="hue-slider" min="0" max="359" value="${hueVal}" data-hue-slider />
     </div>
   `;
@@ -532,7 +536,7 @@ function bindEnamelPaletteEvents(container: HTMLElement, folderId: string, close
       const key = btn.dataset.enamelKey!;
       const label = btn.dataset.enamelName || key;
       void deskApi.setFolderStyle(folderId, "__keep__", key);
-      showToast(`磁贴配色 · ${label}`);
+      showToast(`${t("磁贴配色")} · ${label}`);
       if (closeOnPick) closeContextMenu();
     });
   });
@@ -591,83 +595,83 @@ async function openSystemContextMenu(
 
   if (kind === "pc") {
     dom.contextMenu.innerHTML = `
-      <div class="ctx-meta-header"><span>此电脑</span><span class="ctx-meta-val">系统工具</span></div>
-      <button class="ctx-item" data-sys-act="pc_open" data-label="此电脑">
-        <span class="ctx-item-left">${kubaiIcon("monitor", 14)}<span>打开此电脑</span></span>
+      <div class="ctx-meta-header"><span>${t("此电脑")}</span><span class="ctx-meta-val">${t("系统工具")}</span></div>
+      <button class="ctx-item" data-sys-act="pc_open" data-label="${t("此电脑")}">
+        <span class="ctx-item-left">${kubaiIcon("monitor", 14)}<span>${t("打开此电脑")}</span></span>
       </button>
-      <button class="ctx-item" data-sys-act="pc_about" data-label="系统属性">
-        <span class="ctx-item-left">${kubaiIcon("laptop", 14)}<span>系统属性 / 关于本机</span></span>
+      <button class="ctx-item" data-sys-act="pc_about" data-label="${t("系统属性")}">
+        <span class="ctx-item-left">${kubaiIcon("laptop", 14)}<span>${t("系统属性 / 关于本机")}</span></span>
       </button>
-      <button class="ctx-item" data-sys-act="pc_storage" data-label="存储空间">
-        <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>存储空间管理</span></span>
-      </button>
-      <div class="ctx-sep"></div>
-      <button class="ctx-item" data-sys-act="pc_devmgmt" data-label="设备管理器">
-        <span class="ctx-item-left">${kubaiIcon("sliders", 14)}<span>设备管理器</span></span>
-      </button>
-      <button class="ctx-item" data-sys-act="pc_diskmgmt" data-label="磁盘管理">
-        <span class="ctx-item-left">${kubaiIcon("layoutGrid", 14)}<span>磁盘管理</span></span>
-      </button>
-      <button class="ctx-item" data-sys-act="pc_taskmgr" data-label="任务管理器">
-        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>任务管理器</span></span>
+      <button class="ctx-item" data-sys-act="pc_storage" data-label="${t("存储空间")}">
+        <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>${t("存储空间管理")}</span></span>
       </button>
       <div class="ctx-sep"></div>
-      <button class="ctx-item" data-sys-act="pc_control" data-label="控制面板">
-        <span class="ctx-item-left">${kubaiIcon("settings", 14)}<span>控制面板</span></span>
+      <button class="ctx-item" data-sys-act="pc_devmgmt" data-label="${t("设备管理器")}">
+        <span class="ctx-item-left">${kubaiIcon("sliders", 14)}<span>${t("设备管理器")}</span></span>
       </button>
-      <button class="ctx-item" data-sys-act="pc_terminal" data-label="Windows 终端">
-        <span class="ctx-item-left">${kubaiIcon("keyboard", 14)}<span>打开终端</span></span>
+      <button class="ctx-item" data-sys-act="pc_diskmgmt" data-label="${t("磁盘管理")}">
+        <span class="ctx-item-left">${kubaiIcon("layoutGrid", 14)}<span>${t("磁盘管理")}</span></span>
+      </button>
+      <button class="ctx-item" data-sys-act="pc_taskmgr" data-label="${t("任务管理器")}">
+        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>${t("任务管理器")}</span></span>
+      </button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-sys-act="pc_control" data-label="${t("控制面板")}">
+        <span class="ctx-item-left">${kubaiIcon("settings", 14)}<span>${t("控制面板")}</span></span>
+      </button>
+      <button class="ctx-item" data-sys-act="pc_terminal" data-label="${t("Windows 终端")}">
+        <span class="ctx-item-left">${kubaiIcon("keyboard", 14)}<span>${t("打开终端")}</span></span>
       </button>
     `;
   } else if (kind === "explorer") {
     dom.contextMenu.innerHTML = `
-      <div class="ctx-meta-header"><span>资源管理器</span><span class="ctx-meta-val">快捷位置</span></div>
-      <button class="ctx-item" data-sys-act="exp_open" data-label="资源管理器">
-        <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>打开资源管理器</span></span>
+      <div class="ctx-meta-header"><span>${t("资源管理器")}</span><span class="ctx-meta-val">${t("快捷位置")}</span></div>
+      <button class="ctx-item" data-sys-act="exp_open" data-label="${t("资源管理器")}">
+        <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>${t("打开资源管理器")}</span></span>
       </button>
       <div class="ctx-sep"></div>
-      <button class="ctx-item" data-sys-act="exp_downloads" data-label="下载">
-        <span class="ctx-item-left">${kubaiIcon("chevronDown", 14)}<span>下载文件夹</span></span>
+      <button class="ctx-item" data-sys-act="exp_downloads" data-label="${t("下载")}">
+        <span class="ctx-item-left">${kubaiIcon("chevronDown", 14)}<span>${t("下载文件夹")}</span></span>
       </button>
-      <button class="ctx-item" data-sys-act="exp_documents" data-label="文档">
-        <span class="ctx-item-left">${kubaiIcon("layoutGrid", 14)}<span>文档文件夹</span></span>
+      <button class="ctx-item" data-sys-act="exp_documents" data-label="${t("文档")}">
+        <span class="ctx-item-left">${kubaiIcon("layoutGrid", 14)}<span>${t("文档文件夹")}</span></span>
       </button>
-      <button class="ctx-item" data-sys-act="exp_pictures" data-label="图片">
-        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>图片文件夹</span></span>
+      <button class="ctx-item" data-sys-act="exp_pictures" data-label="${t("图片")}">
+        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>${t("图片文件夹")}</span></span>
       </button>
-      <button class="ctx-item" data-sys-act="exp_desktop" data-label="桌面目录">
-        <span class="ctx-item-left">${kubaiIcon("monitor", 14)}<span>桌面原始目录</span></span>
+      <button class="ctx-item" data-sys-act="exp_desktop" data-label="${t("桌面目录")}">
+        <span class="ctx-item-left">${kubaiIcon("monitor", 14)}<span>${t("桌面原始目录")}</span></span>
       </button>
       <div class="ctx-sep"></div>
-      <button class="ctx-item" data-sys-act="exp_home" data-label="用户主目录">
-        <span class="ctx-item-left">${kubaiIcon("laptop", 14)}<span>用户主目录</span></span>
+      <button class="ctx-item" data-sys-act="exp_home" data-label="${t("用户主目录")}">
+        <span class="ctx-item-left">${kubaiIcon("laptop", 14)}<span>${t("用户主目录")}</span></span>
       </button>
     `;
   } else {
     const rb = await deskApi.getRecycleBinInfo();
     const empty = rb.items <= 0;
     const statusText = empty
-      ? "已空"
-      : `${rb.items} 项 · ${formatBytes(rb.bytes)}`;
+      ? t("已空")
+      : `${rb.items} ${t("项")} · ${formatBytes(rb.bytes)}`;
 
     dom.contextMenu.innerHTML = `
-      <div class="ctx-meta-header"><span>回收站</span><span class="ctx-meta-val">${escapeHtml(statusText)}</span></div>
-      <button class="ctx-item" data-sys-act="bin_open" data-label="回收站">
-        <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>打开回收站</span></span>
+      <div class="ctx-meta-header"><span>${t("回收站")}</span><span class="ctx-meta-val">${escapeHtml(statusText)}</span></div>
+      <button class="ctx-item" data-sys-act="bin_open" data-label="${t("回收站")}">
+        <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>${t("打开回收站")}</span></span>
       </button>
-      <button class="ctx-item" data-sys-act="bin_storage" data-label="存储感知设置">
-        <span class="ctx-item-left">${kubaiIcon("sliders", 14)}<span>自动清理与存储设置</span></span>
+      <button class="ctx-item" data-sys-act="bin_storage" data-label="${t("存储感知设置")}">
+        <span class="ctx-item-left">${kubaiIcon("sliders", 14)}<span>${t("自动清理与存储设置")}</span></span>
       </button>
       <div class="ctx-sep"></div>
       <button class="ctx-item is-danger" id="ctxEmptyBinBtn" ${empty ? "disabled" : ""}>
-        <span class="ctx-item-left">${kubaiIcon("x", 14)}<span>${empty ? "回收站已空" : "清空回收站…"}</span></span>
+        <span class="ctx-item-left">${kubaiIcon("x", 14)}<span>${empty ? t("回收站已空") : t("清空回收站…")}</span></span>
       </button>
     `;
 
     dom.contextMenu.querySelector("#ctxEmptyBinBtn")?.addEventListener("click", async () => {
       closeContextMenu();
       const cleared = await deskApi.emptyRecycleBin();
-      if (cleared) showToast("回收站已清空");
+      if (cleared) showToast(t("回收站已清空"));
     });
   }
 
@@ -676,7 +680,7 @@ async function openSystemContextMenu(
       const act = btn.dataset.sysAct!;
       const label = btn.dataset.label || "";
       closeContextMenu();
-      showToast(`正在打开 · ${label}`);
+      showToast(`${t("正在打开")} · ${label}`);
       void deskApi.runSystemAction(act);
     });
   });
@@ -708,10 +712,10 @@ function openContextMenu(clientX: number, clientY: number, id: string, isFolder:
   if (folder) {
     dom.contextMenu.innerHTML = `
       <button class="ctx-item" data-act="open">
-        <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>在资源管理器中打开</span></span>
+        <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>${t("在资源管理器中打开")}</span></span>
       </button>
       <button class="ctx-item" data-act="reveal">
-        <span class="ctx-item-left">${kubaiIcon("search", 14)}<span>定位到桌面位置</span></span>
+        <span class="ctx-item-left">${kubaiIcon("search", 14)}<span>${t("定位到桌面位置")}</span></span>
       </button>
       <div class="ctx-sep"></div>
       <div class="ctx-section">
@@ -719,17 +723,17 @@ function openContextMenu(clientX: number, clientY: number, id: string, isFolder:
       </div>
       <div class="ctx-sep"></div>
       <button class="ctx-item" data-act="pin">
-        <span class="ctx-item-left">${kubaiIcon("pin", 14)}<span>${pinned ? "取消置顶" : "置顶到磁轨前排"}</span></span>
+        <span class="ctx-item-left">${kubaiIcon("pin", 14)}<span>${pinned ? t("取消置顶") : t("置顶到磁轨前排")}</span></span>
       </button>
       <button class="ctx-item" data-act="customize">
-        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>自定义贴纸 / 简称与 Emoji…</span></span>
+        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>${t("自定义贴纸 / 简称与 Emoji…")}</span></span>
       </button>
       <button class="ctx-item" data-act="copy">
-        <span class="ctx-item-left">${kubaiIcon("check", 14)}<span>复制完整路径</span></span>
+        <span class="ctx-item-left">${kubaiIcon("check", 14)}<span>${t("复制完整路径")}</span></span>
       </button>
       <div class="ctx-sep"></div>
       <button class="ctx-item is-danger" data-act="trash">
-        <span class="ctx-item-left">${kubaiIcon("x", 14)}<span>移至回收站…</span></span>
+        <span class="ctx-item-left">${kubaiIcon("x", 14)}<span>${t("移至回收站…")}</span></span>
       </button>
     `;
     bindEnamelPaletteEvents(dom.contextMenu, folder.id, true);
@@ -737,14 +741,14 @@ function openContextMenu(clientX: number, clientY: number, id: string, isFolder:
     const curCat = item.category;
     dom.contextMenu.innerHTML = `
       <button class="ctx-item" data-act="open">
-        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>打开</span></span>
+        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>${t("打开")}</span></span>
       </button>
       <button class="ctx-item" data-act="reveal">
-        <span class="ctx-item-left">${kubaiIcon("search", 14)}<span>在资源管理器中定位</span></span>
+        <span class="ctx-item-left">${kubaiIcon("search", 14)}<span>${t("在资源管理器中定位")}</span></span>
       </button>
       <div class="ctx-sep"></div>
       <div class="ctx-section">
-        <div class="ctx-section-head"><span>快速归类</span></div>
+        <div class="ctx-section-head"><span>${t("快速归类")}</span></div>
         <div class="ctx-cat-pills">
           ${INBOX_CATEGORIES.map(
             (c) =>
@@ -754,14 +758,14 @@ function openContextMenu(clientX: number, clientY: number, id: string, isFolder:
       </div>
       <div class="ctx-sep"></div>
       <button class="ctx-item" data-act="pin">
-        <span class="ctx-item-left">${kubaiIcon("pin", 14)}<span>${pinned ? "取消置顶" : "置顶磁贴"}</span></span>
+        <span class="ctx-item-left">${kubaiIcon("pin", 14)}<span>${pinned ? t("取消置顶") : t("置顶磁贴")}</span></span>
       </button>
       <button class="ctx-item" data-act="copy">
-        <span class="ctx-item-left">${kubaiIcon("check", 14)}<span>复制完整路径</span></span>
+        <span class="ctx-item-left">${kubaiIcon("check", 14)}<span>${t("复制完整路径")}</span></span>
       </button>
       <div class="ctx-sep"></div>
       <button class="ctx-item is-danger" data-act="trash">
-        <span class="ctx-item-left">${kubaiIcon("x", 14)}<span>移至回收站…</span></span>
+        <span class="ctx-item-left">${kubaiIcon("x", 14)}<span>${t("移至回收站…")}</span></span>
       </button>
     `;
     dom.contextMenu.querySelectorAll<HTMLButtonElement>("[data-ctx-cat]").forEach((btn) => {
@@ -769,7 +773,7 @@ function openContextMenu(clientX: number, clientY: number, id: string, isFolder:
         const cat = btn.dataset.ctxCat!;
         closeContextMenu();
         void deskApi.setItemCategory(id, cat);
-        showToast(`已归类 · ${name}`);
+        showToast(`${t("已归类")} · ${name}`);
       });
     });
   }
@@ -780,7 +784,7 @@ function openContextMenu(clientX: number, clientY: number, id: string, isFolder:
       closeContextMenu();
       switch (act) {
         case "open":
-          showToast(`正在打开 · ${name}`);
+          showToast(`${t("正在打开")} · ${name}`);
           if (isFolder) await deskApi.openFolderInExplorer(id);
           else await deskApi.launchItem(id);
           break;
@@ -789,7 +793,7 @@ function openContextMenu(clientX: number, clientY: number, id: string, isFolder:
           break;
         case "pin": {
           const nextPin = await deskApi.togglePin(id);
-          showToast(nextPin ? `已置顶 · ${name}` : `已取消置顶 · ${name}`);
+          showToast(nextPin ? `${t("已置顶")} · ${name}` : `${t("已取消置顶")} · ${name}`);
           break;
         }
         case "customize":
@@ -797,11 +801,11 @@ function openContextMenu(clientX: number, clientY: number, id: string, isFolder:
           break;
         case "copy":
           await deskApi.copyPath(id);
-          showToast("已复制完整路径");
+          showToast(t("已复制完整路径"));
           break;
         case "trash": {
           const trashed = await deskApi.trashItem(id);
-          if (trashed) showToast(`已移至回收站 · ${name}`);
+          if (trashed) showToast(`${t("已移至回收站")} · ${name}`);
           break;
         }
       }
@@ -839,12 +843,12 @@ function renderFolderCustomizer(folder: FolderEntry) {
 
   dom.folderCustomizer.innerHTML = `
     <div class="customizer-head">
-      <span class="customizer-title" title="${escapeAttr(folder.name)}">自定义贴纸 · ${escapeHtml(folder.name)}</span>
-      <button id="custCloseBtn" class="rail-page-btn" aria-label="关闭">${kubaiIcon("x", 12)}</button>
+      <span class="customizer-title" title="${escapeAttr(folder.name)}">${t("自定义贴纸")} · ${escapeHtml(folder.name)}</span>
+      <button id="custCloseBtn" class="rail-page-btn" aria-label="${t("关闭")}">${kubaiIcon("x", 12)}</button>
     </div>
     <div class="customizer-input-row">
       <div class="customizer-preview">${iconPreview}</div>
-      <input id="custBadgeInput" class="customizer-input" maxlength="2" placeholder="输入 1~2 字简称" value="${escapeAttr(folder.customBadge || "")}" autocomplete="off" />
+      <input id="custBadgeInput" class="customizer-input" maxlength="2" placeholder="${t("输入 1~2 字简称")}" value="${escapeAttr(folder.customBadge || "")}" autocomplete="off" />
     </div>
     <div class="emoji-grid">
       ${CUSTOMIZER_EMOJIS.map(
@@ -854,8 +858,8 @@ function renderFolderCustomizer(folder: FolderEntry) {
     </div>
     ${renderEnamelPaletteMarkup(folder.colorKey, folder.color)}
     <div class="customizer-foot">
-      <button id="custPinBtn" class="preset-pill${folder.pinned ? " is-active" : ""}">${folder.pinned ? "已置顶前排" : "置顶到前排"}</button>
-      <button id="custResetBtn" class="preset-pill">恢复默认</button>
+      <button id="custPinBtn" class="preset-pill${folder.pinned ? " is-active" : ""}">${folder.pinned ? t("已置顶前排") : t("置顶到前排")}</button>
+      <button id="custResetBtn" class="preset-pill">${t("恢复默认")}</button>
     </div>
   `;
 
@@ -871,7 +875,7 @@ function renderFolderCustomizer(folder: FolderEntry) {
       e.stopPropagation();
       const val = badgeInput.value.trim();
       void deskApi.setFolderStyle(folder.id, val, "__keep__");
-      showToast(`贴纸印章已更新 · ${val || "默认"}`);
+      showToast(`${t("贴纸印章已更新")} · ${val || t("默认")}`);
     }
   });
 
@@ -879,7 +883,7 @@ function renderFolderCustomizer(folder: FolderEntry) {
     btn.addEventListener("click", () => {
       const em = btn.dataset.custEmoji!;
       void deskApi.setFolderStyle(folder.id, em, "__keep__");
-      showToast(`贴纸已设为 ${em}`);
+      showToast(`${t("贴纸已设为")} ${em}`);
     });
   });
 
@@ -887,12 +891,12 @@ function renderFolderCustomizer(folder: FolderEntry) {
 
   dom.folderCustomizer.querySelector("#custPinBtn")?.addEventListener("click", async () => {
     const pinned = await deskApi.togglePin(folder.id);
-    showToast(pinned ? `已置顶 · ${folder.name}` : `已取消置顶 · ${folder.name}`);
+    showToast(pinned ? `${t("已置顶")} · ${folder.name}` : `${t("已取消置顶")} · ${folder.name}`);
   });
 
   dom.folderCustomizer.querySelector("#custResetBtn")?.addEventListener("click", () => {
     void deskApi.setFolderStyle(folder.id, "__reset__", "__reset__");
-    showToast("已恢复默认文件夹贴纸");
+    showToast(t("已恢复默认文件夹贴纸"));
   });
 }
 
@@ -903,16 +907,19 @@ function renderStageHeader() {
   if (state.activeView === "__settings__") {
     dom.stageHeader.innerHTML = `
       <div class="folder-bar">
-        <button id="backAllBtn" class="back-pill">${kubaiIcon("arrowLeft", 14)}<span>返回桌面</span></button>
-        <span class="folder-title-text">偏好设置</span>
+        <button id="backAllBtn" class="back-pill">${kubaiIcon("arrowLeft", 14)}<span>${t("返回桌面")}</span></button>
+        <span class="folder-title-text">${t("偏好设置")}</span>
       </div>
       <div id="settingsSeg" class="seg-control" role="tablist">
         <div id="settingsSegThumb" class="seg-thumb" aria-hidden="true"></div>
         <button class="seg-btn${state.settingsTab === "general" ? " is-active" : ""}" data-tab="general" role="tab">
-          ${kubaiIcon("keyboard", 14)}<span>常规与快捷键</span>
+          ${kubaiIcon("keyboard", 14)}<span>${t("常规与快捷键")}</span>
         </button>
         <button class="seg-btn${state.settingsTab === "appearance" ? " is-active" : ""}" data-tab="appearance" role="tab">
-          ${kubaiIcon("sliders", 14)}<span>外观与桌面</span>
+          ${kubaiIcon("sliders", 14)}<span>${t("外观与桌面")}</span>
+        </button>
+        <button class="seg-btn${state.settingsTab === "updates" ? " is-active" : ""}" data-tab="updates" role="tab">
+          ${kubaiIcon("globe", 14)}<span>${t("语言与更新")}</span>
         </button>
       </div>
     `;
@@ -920,7 +927,7 @@ function renderStageHeader() {
     const seg = document.getElementById("settingsSeg")!;
     seg.querySelectorAll<HTMLButtonElement>(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const tab = btn.dataset.tab as "general" | "appearance";
+        const tab = btn.dataset.tab as "general" | "appearance" | "updates";
         if (state.settingsTab === tab) return;
         stopHotkeyRecording();
         state.settingsTab = tab;
@@ -938,8 +945,8 @@ function renderStageHeader() {
     dom.stageHeader.innerHTML = `
       <div class="search-box">
         ${kubaiIcon("search", 16)}
-        <input id="searchInput" class="search-input" type="text" placeholder="搜索桌面应用、文件夹或拼音..." value="${escapeAttr(state.query)}" autocomplete="off" spellcheck="false" />
-        <button id="searchClear" class="search-clear${state.query ? " visible" : ""}" aria-label="清除">${kubaiIcon("x", 12)}</button>
+        <input id="searchInput" class="search-input" type="text" placeholder="${t("搜索桌面应用、文件夹或拼音...")}" value="${escapeAttr(state.query)}" autocomplete="off" spellcheck="false" />
+        <button id="searchClear" class="search-clear${state.query ? " visible" : ""}" aria-label="${t("清除")}">${kubaiIcon("x", 12)}</button>
       </div>
       <div id="segControl" class="seg-control" role="tablist">
         <div id="segThumb" class="seg-thumb" aria-hidden="true"></div>
@@ -967,23 +974,23 @@ function renderStageHeader() {
     );
   } else {
     const folder = state.snapshot.folders.find((f) => f.id === state.activeView);
-    const title = folder ? folder.name : "桌面目录";
+    const title = folder ? folder.name : t("桌面目录");
     const color = folder ? folder.color : "#3B82F6";
     const count = folder ? folder.itemCount : 0;
 
     dom.stageHeader.innerHTML = `
       <div class="folder-bar">
-        <button id="backAllBtn" class="back-pill">${kubaiIcon("arrowLeft", 14)}<span>返回全部</span></button>
+        <button id="backAllBtn" class="back-pill">${kubaiIcon("arrowLeft", 14)}<span>${t("返回全部")}</span></button>
         <span class="folder-dot" style="background:${color};"></span>
         <span class="folder-title-text" title="${escapeAttr(title)}">${escapeHtml(title)}</span>
-        <span class="folder-count-pill">${count} 项</span>
-        <button id="editFolderStyleBtn" class="folder-open-btn" title="自定义贴纸 Emoji、简称与颜色">贴纸样式</button>
-        <button id="openFolderExplorerBtn" class="folder-open-btn" title="在资源管理器中打开">打开目录</button>
+        <span class="folder-count-pill">${count} ${t("项")}</span>
+        <button id="editFolderStyleBtn" class="folder-open-btn" title="${t("自定义贴纸 Emoji、简称与颜色")}">${t("贴纸样式")}</button>
+        <button id="openFolderExplorerBtn" class="folder-open-btn" title="${t("在资源管理器中打开")}">${t("打开目录")}</button>
       </div>
       <div class="search-box" style="max-width:200px;">
         ${kubaiIcon("search", 16)}
-        <input id="searchInput" class="search-input" type="text" placeholder="筛查目录内文件..." value="${escapeAttr(state.query)}" autocomplete="off" spellcheck="false" />
-        <button id="searchClear" class="search-clear${state.query ? " visible" : ""}" aria-label="清除">${kubaiIcon("x", 12)}</button>
+        <input id="searchInput" class="search-input" type="text" placeholder="${t("筛查目录内文件...")}" value="${escapeAttr(state.query)}" autocomplete="off" spellcheck="false" />
+        <button id="searchClear" class="search-clear${state.query ? " visible" : ""}" aria-label="${t("清除")}">${kubaiIcon("x", 12)}</button>
       </div>
     `;
     document.getElementById("backAllBtn")?.addEventListener("click", () => selectView("all"));
@@ -991,7 +998,7 @@ function renderStageHeader() {
       openFolderCustomizer(state.activeView);
     });
     document.getElementById("openFolderExplorerBtn")?.addEventListener("click", () => {
-      showToast(`正在打开 · ${title}`);
+      showToast(`${t("正在打开")} · ${title}`);
       void deskApi.openFolderInExplorer(state.activeView);
     });
   }
@@ -1116,7 +1123,7 @@ function renderInboxDrawer() {
 
   const catButtons =
     item.kind === "folder"
-      ? `<button class="inbox-chip" id="inboxOpenFolderBtn">查看目录</button>`
+      ? `<button class="inbox-chip" id="inboxOpenFolderBtn">${t("查看目录")}</button>`
       : INBOX_CATEGORIES.map(
           (c) =>
             `<button class="inbox-chip${item.category === c.id ? " is-current" : ""}" data-inbox-cat="${c.id}">${c.label}</button>`
@@ -1125,10 +1132,10 @@ function renderInboxDrawer() {
   const navButtons =
     newItems.length > 1
       ? `
-        <button class="inbox-icon-btn" id="inboxPrevBtn" title="上一项" ${state.inboxIdx === 0 ? "disabled" : ""}>
+        <button class="inbox-icon-btn" id="inboxPrevBtn" title="${t("上一项")}" ${state.inboxIdx === 0 ? "disabled" : ""}>
           ${kubaiIcon("chevronLeft", 14)}
         </button>
-        <button class="inbox-icon-btn" id="inboxNextBtn" title="下一项" ${state.inboxIdx >= newItems.length - 1 ? "disabled" : ""}>
+        <button class="inbox-icon-btn" id="inboxNextBtn" title="${t("下一项")}" ${state.inboxIdx >= newItems.length - 1 ? "disabled" : ""}>
           ${kubaiIcon("chevronRight", 14)}
         </button>
       `
@@ -1139,28 +1146,28 @@ function renderInboxDrawer() {
       <div class="inbox-icon-slot">${iconHtml}</div>
       <div class="inbox-meta">
         <div class="inbox-title-row">
-          <span class="inbox-badge">新增 ${state.inboxIdx + 1}/${newItems.length}</span>
+          <span class="inbox-badge">${t("新增")} ${state.inboxIdx + 1}/${newItems.length}</span>
           <span class="inbox-name" title="${escapeAttr(item.name)}">${escapeHtml(item.name)}</span>
         </div>
-        <div class="inbox-sub">一键归类、置顶或点「已阅」完成整理</div>
+        <div class="inbox-sub">${t("一键归类、置顶或点「已阅」完成整理")}</div>
       </div>
     </div>
     <div class="inbox-actions">
       ${catButtons}
-      <button class="inbox-chip${item.pinned ? " is-current" : ""}" id="inboxPinBtn" title="置顶并完成整理">
-        ${kubaiIcon("pin", 12)}<span>置顶</span>
+      <button class="inbox-chip${item.pinned ? " is-current" : ""}" id="inboxPinBtn" title="${t("置顶并完成整理")}">
+        ${kubaiIcon("pin", 12)}<span>${t("置顶")}</span>
       </button>
       <span class="inbox-divider"></span>
       ${navButtons}
-      <button class="inbox-icon-btn" id="inboxDoneBtn" title="标记当前项为已阅">
+      <button class="inbox-icon-btn" id="inboxDoneBtn" title="${t("标记当前项为已阅")}">
         ${kubaiIcon("check", 14)}
       </button>
       ${
         newItems.length > 1
-          ? `<button class="inbox-chip" id="inboxDoneAllBtn">全部已阅</button>`
+          ? `<button class="inbox-chip" id="inboxDoneAllBtn">${t("全部已阅")}</button>`
           : ""
       }
-      <button class="inbox-icon-btn" id="inboxCloseBtn" title="收起待整理条">
+      <button class="inbox-icon-btn" id="inboxCloseBtn" title="${t("收起待整理条")}">
         ${kubaiIcon("x", 12)}
       </button>
     </div>
@@ -1170,7 +1177,7 @@ function renderInboxDrawer() {
     btn.addEventListener("click", async () => {
       const cat = btn.dataset.inboxCat!;
       await deskApi.organizeNewItem(item.id, cat, item.pinned);
-      showToast(`已归类 · ${item.name}`);
+      showToast(`${t("已归类")} · ${item.name}`);
     });
   });
 
@@ -1182,18 +1189,18 @@ function renderInboxDrawer() {
 
   dom.inboxDrawer.querySelector("#inboxPinBtn")?.addEventListener("click", async () => {
     await deskApi.organizeNewItem(item.id, item.kind === "folder" ? "" : item.category, !item.pinned);
-    showToast(`已置顶并整理 · ${item.name}`);
+    showToast(`${t("已置顶并整理")} · ${item.name}`);
   });
 
   dom.inboxDrawer.querySelector("#inboxDoneBtn")?.addEventListener("click", async () => {
     await deskApi.dismissNewItems([item.id]);
-    showToast(`已阅 · ${item.name}`);
+    showToast(`${t("已阅")} · ${item.name}`);
   });
 
   dom.inboxDrawer.querySelector("#inboxDoneAllBtn")?.addEventListener("click", async () => {
     state.inboxOpen = false;
     await deskApi.dismissNewItems([]);
-    showToast("已全部标记为已阅");
+    showToast(t("已全部标记为已阅"));
   });
 
   dom.inboxDrawer.querySelector("#inboxPrevBtn")?.addEventListener("click", () => {
@@ -1288,8 +1295,8 @@ function renderGrid({
 
   if (pageItems.length === 0) {
     const hint = state.query
-      ? "没有找到匹配的桌面磁贴，试试输入拼音首字母（如 wx / fs / bgw / vsc）"
-      : "当前分类下暂无桌面项目";
+      ? t("没有找到匹配的桌面磁贴，试试输入拼音首字母（如 wx / fs / bgw / vsc）")
+      : t("当前分类下暂无桌面项目");
     grid.innerHTML = `<div class="empty-state">${kubaiIcon("sparkles", 24)}<span>${hint}</span></div>`;
     return;
   }
@@ -1306,9 +1313,9 @@ function renderGrid({
     }
 
     const badgeDot = item.pinned
-      ? '<span class="magnet-badge-dot is-pin" title="已置顶"></span>'
+      ? `<span class="magnet-badge-dot is-pin" title="${t("已置顶")}"></span>`
       : item.isNew
-      ? '<span class="magnet-badge-dot is-new" title="新增桌面项"></span>'
+      ? `<span class="magnet-badge-dot is-new" title="${t("新增桌面项")}"></span>`
       : "";
 
     const parentTag =
@@ -1388,7 +1395,7 @@ function activateItem(item: SearchResult) {
       return;
     }
   }
-  showToast(`正在打开 · ${item.name}`);
+  showToast(`${t("正在打开")} · ${item.name}`);
   void deskApi.launchItem(item.id);
 }
 
@@ -1406,24 +1413,24 @@ function ensureFolderRailPage(folderId: string) {
 function renderFooter() {
   const pages = totalGridPages();
   const scopeTag =
-    state.settings.hotkeyScope === "desktop_only" ? "仅桌面" : "全局";
+    state.settings.hotkeyScope === "desktop_only" ? t("仅桌面") : t("全局");
   const newCount = getNewInboxItems().length;
   const hiddenIcons = state.settings.hideDesktopIcons;
 
   const inboxPillHtml =
     newCount > 0
-      ? `<button id="inboxTogglePill" class="inbox-pill${state.inboxOpen ? " is-open" : ""}" title="查看待整理的桌面新增项">
+      ? `<button id="inboxTogglePill" class="inbox-pill${state.inboxOpen ? " is-open" : ""}" title="${t("查看待整理的桌面新增项")}">
           <span class="inbox-pulse-dot" aria-hidden="true"></span>
-          <span>新增 ${newCount} 项</span>
+          <span>${t("新增")} ${newCount} ${t("项")}</span>
         </button>`
       : "";
 
   const hideIconsBtnHtml = `
     <button id="quickHideIconsBtn" class="quick-tool-pill${hiddenIcons ? " is-active" : ""}" title="${
-    hiddenIcons ? "点击一键恢复系统桌面图标" : "点击一键隐藏系统桌面图标（卸载/退出自动原样还原）"
+    hiddenIcons ? t("点击一键恢复系统桌面图标") : t("点击一键隐藏系统桌面图标（卸载/退出自动原样还原）")
   }">
       ${kubaiIcon(hiddenIcons ? "eyeOff" : "eye", 12)}
-      <span>${hiddenIcons ? "桌面已纯净" : "隐藏桌面图标"}</span>
+      <span>${hiddenIcons ? t("桌面已纯净") : t("隐藏桌面图标")}</span>
     </button>
   `;
 
@@ -1432,12 +1439,12 @@ function renderFooter() {
       <span class="kbd-chip">${escapeHtml(state.settings.hotkey)} · ${scopeTag}</span>
       ${hideIconsBtnHtml}
       ${inboxPillHtml}
-      <span class="footer-hint">共 ${state.results.length} 项</span>
+      <span class="footer-hint">${t("共")} ${state.results.length} ${t("项")}</span>
     </div>
   `;
 
   if (pages <= 1) {
-    dom.stageFooter.innerHTML = `${leftHint}<span class="footer-hint"><span class="kbd-chip">Tab</span> 磁轨 <span class="kbd-chip">Esc</span> 收起</span>`;
+    dom.stageFooter.innerHTML = `${leftHint}<span class="footer-hint"><span class="kbd-chip">Tab</span> ${t("磁轨")} <span class="kbd-chip">Esc</span> ${t("收起")}</span>`;
   } else {
     // Build windowed page dots (at most 7 dots to stay clean & compact)
     const maxDots = 7;
@@ -1449,18 +1456,18 @@ function renderFooter() {
 
     let dotsHtml = "";
     for (let p = startDot; p < endDot; p++) {
-      dotsHtml += `<button class="pager-dot${p === state.page ? " is-active" : ""}" data-page="${p}" aria-label="第 ${p + 1} 页"></button>`;
+      dotsHtml += `<button class="pager-dot${p === state.page ? " is-active" : ""}" data-page="${p}" aria-label="${t("第")} ${p + 1} ${t("页")}"></button>`;
     }
 
     dom.stageFooter.innerHTML = `
       ${leftHint}
-      <div class="pager-capsule" aria-label="分页切换">
-        <button class="pager-nav-btn" id="gridPrevBtn" title="上一页 (← / 滚轮上)" ${state.page === 0 ? "disabled" : ""}>
+      <div class="pager-capsule" aria-label="${t("分页切换")}">
+        <button class="pager-nav-btn" id="gridPrevBtn" title="${t("上一页")} (← / ${t("滚轮上")})" ${state.page === 0 ? "disabled" : ""}>
           ${kubaiIcon("chevronLeft", 14)}
         </button>
         <div class="pager-dots">${dotsHtml}</div>
         <span class="pager-counter">${state.page + 1} / ${pages}</span>
-        <button class="pager-nav-btn" id="gridNextBtn" title="下一页 (→ / 滚轮下)" ${state.page >= pages - 1 ? "disabled" : ""}>
+        <button class="pager-nav-btn" id="gridNextBtn" title="${t("下一页")} (→ / ${t("滚轮下")})" ${state.page >= pages - 1 ? "disabled" : ""}>
           ${kubaiIcon("chevronRight", 14)}
         </button>
       </div>
@@ -1484,7 +1491,7 @@ function renderFooter() {
     const next = !state.settings.hideDesktopIcons;
     void commitSettings(
       { ...state.settings, hideDesktopIcons: next },
-      next ? "已隐藏系统桌面图标（图标位置原样保留）" : "已按原位置还原系统桌面图标"
+      next ? t("已隐藏系统桌面图标（图标位置原样保留）") : t("已按原位置还原系统桌面图标")
     );
   });
 }
@@ -1506,6 +1513,10 @@ function goGridPage(targetPage: number) {
 function renderSettingsPanel() {
   const s = state.settings;
 
+  if (state.settingsTab === "updates") {
+    renderUpdates(dom.settingsStage, s, state.appVersion, commitSettings, showToast);
+    return;
+  }
   if (state.settingsTab === "general") {
     dom.settingsStage.innerHTML = `
       <div class="settings-grid">
@@ -1514,19 +1525,19 @@ function renderSettingsPanel() {
             <div class="setting-info">
               <div class="setting-icon-badge">${kubaiIcon("keyboard", 18)}</div>
               <div class="setting-text">
-                <div class="setting-title">呼出与收起快捷键</div>
-                <div class="setting-desc">同一快捷键循环打开 / 关闭顶浮岛，点击右侧按钮直接录入</div>
+                <div class="setting-title">${t("呼出与收起快捷键")}</div>
+                <div class="setting-desc">${t("同一快捷键循环打开 / 关闭顶浮岛，点击右侧按钮直接录入")}</div>
                 ${state.hotkeyError ? `<div class="setting-error">${escapeHtml(state.hotkeyError)}</div>` : ""}
               </div>
             </div>
             <div class="hotkey-recorder-wrap">
               <button id="hotkeyRecBtn" class="hotkey-recorder${state.recordingHotkey ? " is-recording" : ""}">
-                ${state.recordingHotkey ? '<span class="rec-dot"></span><span>请按下快捷键…</span>' : escapeHtml(s.hotkey)}
+                ${state.recordingHotkey ? `<span class="rec-dot"></span><span>${t("请按下快捷键…")}</span>` : escapeHtml(s.hotkey)}
               </button>
             </div>
           </div>
           <div class="preset-row">
-            <span class="preset-label">常用推荐</span>
+            <span class="preset-label">${t("常用推荐")}</span>
             ${HOTKEY_PRESETS.map(
               (p) => `<button class="preset-pill${s.hotkey === p ? " is-active" : ""}" data-preset="${p}">${p}</button>`
             ).join("")}
@@ -1537,21 +1548,21 @@ function renderSettingsPanel() {
           <div class="setting-info">
             <div class="setting-icon-badge">${kubaiIcon(s.hotkeyScope === "desktop_only" ? "laptop" : "globe", 18)}</div>
             <div class="setting-text">
-              <div class="setting-title">快捷键触发范围</div>
+              <div class="setting-title">${t("快捷键触发范围")}</div>
               <div class="setting-desc">${
                 s.hotkeyScope === "desktop_only"
-                  ? "仅在 Windows 桌面时呼出，在其他软件内按键自动放行不冲突"
-                  : "在任意软件与全屏界面上方均可随时呼出顶浮岛"
+                  ? t("仅在 Windows 桌面时呼出，在其他软件内按键自动放行不冲突")
+                  : t("在任意软件与全屏界面上方均可随时呼出顶浮岛")
               }</div>
             </div>
           </div>
           <div id="scopeSeg" class="inline-seg">
             <div id="scopeSegThumb" class="inline-seg-thumb"></div>
             <button class="inline-seg-btn${s.hotkeyScope === "desktop_only" ? " is-active" : ""}" data-scope="desktop_only">
-              ${kubaiIcon("laptop", 14)}<span>仅桌面</span>
+              ${kubaiIcon("laptop", 14)}<span>${t("仅桌面")}</span>
             </button>
             <button class="inline-seg-btn${s.hotkeyScope === "global" ? " is-active" : ""}" data-scope="global">
-              ${kubaiIcon("globe", 14)}<span>全局界面</span>
+              ${kubaiIcon("globe", 14)}<span>${t("全局界面")}</span>
             </button>
           </div>
         </div>
@@ -1560,8 +1571,8 @@ function renderSettingsPanel() {
           <div class="setting-info">
             <div class="setting-icon-badge">${kubaiIcon("power", 18)}</div>
             <div class="setting-text">
-              <div class="setting-title">开机自启动</div>
-              <div class="setting-desc">登录 Windows 后静默驻留托盘，按下快捷键即刻响应</div>
+              <div class="setting-title">${t("开机自启动")}</div>
+              <div class="setting-desc">${t("登录 Windows 后静默驻留托盘，按下快捷键即刻响应")}</div>
             </div>
           </div>
           <button id="autoStartSwitch" class="switch-btn${s.autoStart ? " is-on" : ""}" role="switch" aria-checked="${s.autoStart}">
@@ -1573,21 +1584,21 @@ function renderSettingsPanel() {
           <div class="setting-info">
             <div class="setting-icon-badge">${kubaiIcon("sparkles", 18)}</div>
             <div class="setting-text">
-              <div class="setting-title">自动收起策略</div>
-              <div class="setting-desc">打开应用后或点击外部区域时自动隐藏顶浮岛，保持桌面清爽</div>
+              <div class="setting-title">${t("自动收起策略")}</div>
+              <div class="setting-desc">${t("打开应用后或点击外部区域时自动隐藏顶浮岛，保持桌面清爽")}</div>
             </div>
           </div>
           <div class="hotkey-recorder-wrap">
-            <button id="closeOnLaunchSwitch" class="preset-pill${s.closeOnLaunch ? " is-active" : ""}" title="打开应用后自动收起">启动后收起</button>
-            <button id="closeOnBlurSwitch" class="preset-pill${s.closeOnBlur ? " is-active" : ""}" title="点击外部区域自动收起">失焦后收起</button>
+            <button id="closeOnLaunchSwitch" class="preset-pill${s.closeOnLaunch ? " is-active" : ""}" title="${t("打开应用后自动收起")}">${t("启动后收起")}</button>
+            <button id="closeOnBlurSwitch" class="preset-pill${s.closeOnBlur ? " is-active" : ""}" title="${t("点击外部区域自动收起")}">${t("失焦后收起")}</button>
           </div>
         </div>
       </div>
 
       <div class="settings-footer">
-        <span class="settings-version">DeskMagnet v${escapeHtml(state.appVersion)} · 仅只读索引桌面，绝不移动原始文件</span>
+        <span class="settings-version">DeskMagnet v${escapeHtml(state.appVersion)} · ${t("仅只读索引桌面，绝不移动原始文件")}</span>
         <div class="settings-actions">
-          <button id="quitAppBtn" class="action-pill is-danger">${kubaiIcon("power", 14)}<span>退出程序</span></button>
+          <button id="quitAppBtn" class="action-pill is-danger">${kubaiIcon("power", 14)}<span>${t("退出程序")}</span></button>
         </div>
       </div>
     `;
@@ -1603,20 +1614,20 @@ function renderSettingsPanel() {
               18
             )}</div>
             <div class="setting-text">
-              <div class="setting-title">外观主题</div>
-              <div class="setting-desc">纯哑光中性色调，支持浅色、深色或自动跟随 Windows 系统</div>
+              <div class="setting-title">${t("外观主题")}</div>
+              <div class="setting-desc">${t("纯哑光中性色调，支持浅色、深色或自动跟随 Windows 系统")}</div>
             </div>
           </div>
           <div id="themeSeg" class="inline-seg">
             <div id="themeSegThumb" class="inline-seg-thumb"></div>
             <button class="inline-seg-btn theme-chip${s.theme === "light" ? " is-active" : ""}" data-theme-mode="light">
-              ${kubaiIcon("sun", 14)}<span>浅色</span>
+              ${kubaiIcon("sun", 14)}<span>${t("浅色")}</span>
             </button>
             <button class="inline-seg-btn theme-chip${s.theme === "dark" ? " is-active" : ""}" data-theme-mode="dark">
-              ${kubaiIcon("moon", 14)}<span>深色</span>
+              ${kubaiIcon("moon", 14)}<span>${t("深色")}</span>
             </button>
             <button class="inline-seg-btn theme-chip${s.theme === "system" ? " is-active" : ""}" data-theme-mode="system">
-              ${kubaiIcon("monitor", 14)}<span>跟随系统</span>
+              ${kubaiIcon("monitor", 14)}<span>${t("跟随系统")}</span>
             </button>
           </div>
         </div>
@@ -1625,17 +1636,17 @@ function renderSettingsPanel() {
           <div class="setting-info">
             <div class="setting-icon-badge">${kubaiIcon("layers", 18)}</div>
             <div class="setting-text">
-              <div class="setting-title">快捷方式图标风格</div>
-              <div class="setting-desc">实时提取 Windows 原生高清图标，支持套用 3D 白色模切冰箱贴质感</div>
+              <div class="setting-title">${t("快捷方式图标风格")}</div>
+              <div class="setting-desc">${t("实时提取 Windows 原生高清图标，支持套用 3D 白色模切冰箱贴质感")}</div>
             </div>
           </div>
           <div id="iconStyleSeg" class="inline-seg">
             <div id="iconStyleSegThumb" class="inline-seg-thumb"></div>
             <button class="inline-seg-btn${s.iconStyle === "magnet" ? " is-active" : ""}" data-icon-style="magnet">
-              <span>冰箱贴模切</span>
+              <span>${t("冰箱贴模切")}</span>
             </button>
             <button class="inline-seg-btn${s.iconStyle === "native" ? " is-active" : ""}" data-icon-style="native">
-              <span>原生直出</span>
+              <span>${t("原生直出")}</span>
             </button>
           </div>
         </div>
@@ -1644,8 +1655,8 @@ function renderSettingsPanel() {
           <div class="setting-info">
             <div class="setting-icon-badge">${kubaiIcon(s.hideDesktopIcons ? "eyeOff" : "eye", 18)}</div>
             <div class="setting-text">
-              <div class="setting-title">隐藏系统原生桌面图标</div>
-              <div class="setting-desc">保持壁纸绝对纯净；退出或卸载本软件时自动原样还原所有桌面图标</div>
+              <div class="setting-title">${t("隐藏系统原生桌面图标")}</div>
+              <div class="setting-desc">${t("保持壁纸绝对纯净；退出或卸载本软件时自动原样还原所有桌面图标")}</div>
             </div>
           </div>
           <button id="hideIconsSwitch" class="switch-btn${s.hideDesktopIcons ? " is-on" : ""}" role="switch" aria-checked="${s.hideDesktopIcons}">
@@ -1657,8 +1668,8 @@ function renderSettingsPanel() {
           <div class="setting-info">
             <div class="setting-icon-badge">${kubaiIcon("layoutGrid", 18)}</div>
             <div class="setting-text">
-              <div class="setting-title">包含公共桌面快捷方式</div>
-              <div class="setting-desc">同时显示所有用户共享桌面（Public Desktop）上的应用图标</div>
+              <div class="setting-title">${t("包含公共桌面快捷方式")}</div>
+              <div class="setting-desc">${t("同时显示所有用户共享桌面（Public Desktop）上的应用图标")}</div>
             </div>
           </div>
           <button id="publicDesktopSwitch" class="switch-btn${s.includePublicDesktop ? " is-on" : ""}" role="switch" aria-checked="${s.includePublicDesktop}">
@@ -1668,9 +1679,9 @@ function renderSettingsPanel() {
       </div>
 
       <div class="settings-footer">
-        <span class="settings-version">桌面目录：${escapeHtml(state.snapshot.desktopPath || "Desktop")}</span>
+        <span class="settings-version">${t("桌面目录：")}${escapeHtml(state.snapshot.desktopPath || "Desktop")}</span>
         <div class="settings-actions">
-          <button id="refreshDesktopBtn" class="action-pill">${kubaiIcon("sparkles", 14)}<span>立即刷新桌面</span></button>
+          <button id="refreshDesktopBtn" class="action-pill">${kubaiIcon("sparkles", 14)}<span>${t("立即刷新桌面")}</span></button>
         </div>
       </div>
     `;
@@ -1694,7 +1705,7 @@ function bindGeneralSettingsEvents() {
       const preset = btn.dataset.preset;
       if (!preset) return;
       stopHotkeyRecording();
-      void commitSettings({ ...state.settings, hotkey: preset }, `快捷键已设为 ${preset}`);
+      void commitSettings({ ...state.settings, hotkey: preset }, `${t("快捷键已设为")} ${preset}`);
     });
   });
 
@@ -1709,7 +1720,7 @@ function bindGeneralSettingsEvents() {
       updateSegThumb(scopeSeg, "scopeSegThumb", `[data-scope="${nextScope}"]`);
       void commitSettings(
         { ...state.settings, hotkeyScope: nextScope },
-        nextScope === "desktop_only" ? "已切换为仅桌面呼出" : "已切换为全局任意界面呼出"
+        nextScope === "desktop_only" ? t("已切换为仅桌面呼出") : t("已切换为全局任意界面呼出")
       );
     });
   });
@@ -1718,7 +1729,7 @@ function bindGeneralSettingsEvents() {
     const next = !state.settings.autoStart;
     void commitSettings(
       { ...state.settings, autoStart: next },
-      next ? "已开启开机自启动" : "已关闭开机自启动"
+      next ? t("已开启开机自启动") : t("已关闭开机自启动")
     );
   });
 
@@ -1762,7 +1773,7 @@ function bindAppearanceSettingsEvents() {
       updateSegThumb(iconSeg, "iconStyleSegThumb", `[data-icon-style="${style}"]`);
       void commitSettings(
         { ...state.settings, iconStyle: style },
-        style === "magnet" ? "图标样式 · 冰箱贴模切" : "图标样式 · 原生直出"
+        style === "magnet" ? t("图标样式 · 冰箱贴模切") : t("图标样式 · 原生直出")
       );
     });
   });
@@ -1771,7 +1782,7 @@ function bindAppearanceSettingsEvents() {
     const next = !state.settings.hideDesktopIcons;
     void commitSettings(
       { ...state.settings, hideDesktopIcons: next },
-      next ? "已隐藏系统原生桌面图标（退出自动还原）" : "已恢复显示系统原生桌面图标"
+      next ? t("已隐藏系统原生桌面图标（退出自动还原）") : t("已恢复显示系统原生桌面图标")
     );
   });
 
@@ -1784,7 +1795,7 @@ function bindAppearanceSettingsEvents() {
     const snap = await deskApi.refresh();
     state.snapshot = snap;
     renderRail();
-    showToast(`桌面已刷新 · 共 ${snap.totalCount} 项`);
+    showToast(`${t("桌面已刷新 · 共")} ${snap.totalCount} ${t("项")}`);
   });
 }
 
@@ -1807,6 +1818,11 @@ function stopHotkeyRecording() {
 async function commitSettings(next: Settings, toastMsg?: string) {
   try {
     const res = await deskApi.updateSettings(next);
+    if (state.settings.language !== res.settings.language) {
+      changeLanguage(res.settings.language);
+      renderRail();
+      renderStageHeader();
+    }
     state.settings = res.settings;
     state.hotkeyError = res.hotkeyError || "";
     applyTheme(res.theme);
@@ -1995,7 +2011,7 @@ function bindGlobalEvents() {
       if (accel) {
         state.recordingHotkey = false;
         void deskApi.setHotkeyRecording(false);
-        void commitSettings({ ...state.settings, hotkey: accel }, `快捷键已更新为 ${accel}`);
+        void commitSettings({ ...state.settings, hotkey: accel }, `${t("快捷键已更新为")} ${accel}`);
       }
       return;
     }
@@ -2106,6 +2122,11 @@ async function boot() {
   deskApi.onToast((msg) => showToast(msg));
   deskApi.onEditFolderStyle((folderId) => openFolderCustomizer(folderId));
   deskApi.onSettingsChanged((cfg) => {
+    if (state.settings.language !== cfg.language) {
+      changeLanguage(cfg.language);
+      renderRail();
+      renderStageHeader();
+    }
     state.settings = cfg;
     if (state.activeView === "__settings__") {
       renderSettingsPanel();
@@ -2141,8 +2162,10 @@ async function boot() {
     const bootData = await deskApi.getBootstrap();
     state.snapshot = bootData.snapshot;
     state.settings = bootData.settings;
+    changeLanguage(state.settings.language);
+    if (state.settings.autoCheck && deskApi.isNative()) void checkUpdate();
     state.hotkeyError = bootData.hotkeyError || "";
-    state.appVersion = bootData.appVersion || "1.0.0";
+    state.appVersion = bootData.appVersion || "1.1.0-beta.1";
     applyTheme(bootData.theme);
     toggleRail(bootData.settings.railExpanded, false);
 
@@ -2154,9 +2177,9 @@ async function boot() {
     const msg = err instanceof Error ? err.message : String(err);
     renderRail();
     renderStageHeader();
-    dom.magnetGrid.innerHTML = `<div class="empty-state">${kubaiIcon("sparkles", 24)}<span>初始化加载异常：${escapeHtml(msg)}</span></div>`;
+    dom.magnetGrid.innerHTML = `<div class="empty-state">${kubaiIcon("sparkles", 24)}<span>${t("初始化加载异常：")}${escapeHtml(msg)}</span></div>`;
     renderFooter();
-    showToast("桌面数据加载失败，请重试");
+    showToast(t("桌面数据加载失败，请重试"));
   }
 
   // Show immediately in browser preview mode; in native MyGo, wait for panel:visibility event

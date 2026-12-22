@@ -4,6 +4,8 @@ export type IconStyle = "magnet" | "native";
 export type ItemKind = "app" | "file" | "folder";
 
 export interface Settings {
+  language: "zh" | "en";
+  autoCheck: boolean;
   hotkey: string;
   hotkeyScope: HotkeyScope;
   autoStart: boolean;

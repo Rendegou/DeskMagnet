@@ -125,6 +125,8 @@ export interface SearchResult {
 }
 
 export interface Settings {
+  language: string;
+  autoCheck: boolean;
   hotkey: string;
   hotkeyScope: HotkeyScope;
   autoStart: boolean;
@@ -162,16 +164,25 @@ export interface ThemeState {
   resolved: string;
 }
 
+export interface UpdateInfo {
+  version: string;
+  notes: string;
+  size: number;
+}
+
 // ---- Services ----
 
 /** DeskService exposes clean typed RPC methods to the frontend via mygo.Bind. */
 export const Desk = {
+  checkUpdate: bind<[], UpdateInfo>("Desk.CheckUpdate", () => []),
   copyPath: bind<[string], void>("Desk.CopyPath", (id: string) => [id]),
   dismissNewItems: bind<[string[]], void>("Desk.DismissNewItems", (ids: string[]) => [ids]),
+  downloadUpdate: bind<[string], void>("Desk.DownloadUpdate", (version: string) => [version]),
   emptyRecycleBin: bind<[], boolean>("Desk.EmptyRecycleBin", () => []),
   getBootstrap: bind<[], BootstrapPayload>("Desk.GetBootstrap", () => []),
   getRecycleBinInfo: bind<[], RecycleBinInfo>("Desk.GetRecycleBinInfo", () => []),
   hidePanel: bind<[], void>("Desk.HidePanel", () => []),
+  installUpdate: bind<[], void>("Desk.InstallUpdate", () => []),
   launchItem: bind<[string], void>("Desk.LaunchItem", (id: string) => [id]),
   openFolderInExplorer: bind<[string], void>("Desk.OpenFolderInExplorer", (id: string) => [id]),
   openSystem: bind<[string], void>("Desk.OpenSystem", (kind: string) => [kind]),
@@ -189,6 +200,7 @@ export const Desk = {
   showContextMenu: bind<[string, boolean], void>("Desk.ShowContextMenu", (id: string, isFolder: boolean) => [id, isFolder]),
   togglePin: bind<[string], boolean>("Desk.TogglePin", (id: string) => [id]),
   trashItem: bind<[string], boolean>("Desk.TrashItem", (id: string) => [id]),
+  updateProgress: bind<[], number>("Desk.UpdateProgress", () => []),
   updateSettings: bind<[Settings], SettingsResult>("Desk.UpdateSettings", (next: Settings) => [next]),
   visitFolder: bind<[string], void>("Desk.VisitFolder", (id: string) => [id]),
 } as const;

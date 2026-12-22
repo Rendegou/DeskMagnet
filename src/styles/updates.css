@@ -1,0 +1,756 @@
+.updates {
+  --canvas-bg: #eceae4;
+  --window-bg: #faf9f6;
+  --group-bg: #f1efea;
+  --card-bg: #ffffff;
+  --card-hover: #f7f6f3;
+  --hero-bg: #e8effd;
+  --hero-badge-bg: rgba(37, 99, 235, 0.11);
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-tonal: #e6eefe;
+  --accent-fg: #ffffff;
+
+  --success: #16a34a;
+  --success-hover: #15803d;
+  --success-tonal: #dcfce7;
+
+  --text-primary: #18191c;
+  --text-secondary: #646873;
+  --text-muted: #8e939e;
+
+  --shadow-window: 0 24px 60px -18px rgba(20, 24, 31, 0.12), 0 4px 14px -4px rgba(20, 24, 31, 0.04);
+  --shadow-pill: 0 10px 28px -8px rgba(20, 24, 31, 0.12), 0 2px 6px rgba(20, 24, 31, 0.04);
+  --shadow-thumb: 0 3px 10px rgba(20, 24, 31, 0.09), 0 1px 2px rgba(20, 24, 31, 0.04);
+
+  --keycap-bg: #ffffff;
+  --keycap-side: #d8d6cf;
+  --keycap-text: #18191c;
+
+  --switch-off-bg: #dbd8d0;
+  --switch-thumb: #ffffff;
+
+  --modal-scrim: rgba(20, 24, 31, 0.34);
+  --toast-bg: #18191c;
+  --toast-fg: #faf9f6;
+
+  --spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --spring-pop: cubic-bezier(0.34, 1.38, 0.64, 1);
+}
+
+html[data-theme="dark"] .updates {
+  --canvas-bg: #101113;
+  --window-bg: #181a1d;
+  --group-bg: #212428;
+  --card-bg: #272b30;
+  --card-hover: #2e333a;
+  --hero-bg: #1d273b;
+  --hero-badge-bg: rgba(96, 165, 250, 0.16);
+
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-tonal: #1e2b42;
+  --accent-fg: #ffffff;
+
+  --success: #22c55e;
+  --success-hover: #16a34a;
+  --success-tonal: #143322;
+
+  --text-primary: #f2f4f7;
+  --text-secondary: #9399a6;
+  --text-muted: #6c727f;
+
+  --shadow-window: 0 28px 72px -18px rgba(0, 0, 0, 0.56), 0 6px 18px rgba(0, 0, 0, 0.28);
+  --shadow-pill: 0 12px 32px rgba(0, 0, 0, 0.44);
+  --shadow-thumb: 0 4px 12px rgba(0, 0, 0, 0.32);
+
+  --keycap-bg: #2d3239;
+  --keycap-side: #15171a;
+  --keycap-text: #f2f4f7;
+
+  --switch-off-bg: #3a3f47;
+  --switch-thumb: #f2f4f7;
+
+  --modal-scrim: rgba(0, 0, 0, 0.62);
+  --toast-bg: #f2f4f7;
+  --toast-fg: #101113;
+}
+
+.updates {
+  color: var(--text-primary);
+}
+.updates button {
+  font-family: inherit;
+  cursor: pointer;
+  border: none;
+}
+.updates button:disabled {
+  cursor: default;
+}
+.updates .setting-card {
+  border: none;
+}
+.updates .tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.updates .segmented {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  border-radius: 9999px;
+  background: var(--group-bg);
+  transition: background-color 0.36s var(--spring);
+}
+
+.updates .segmented-thumb {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  border-radius: 9999px;
+  background: var(--card-bg);
+  box-shadow: var(--shadow-thumb);
+  z-index: 0;
+  transition:
+    transform 0.38s var(--spring),
+    width 0.38s var(--spring),
+    background-color 0.36s var(--spring);
+  will-change: transform, width;
+}
+
+.updates .segmented-btn {
+  background: transparent;
+  position: relative;
+  z-index: 1;
+  height: 34px;
+  padding: 0 15px;
+  border-radius: 9999px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition: color 0.22s ease;
+}
+
+.updates .segmented-btn:hover {
+  color: var(--text-primary);
+}
+
+.updates .segmented-btn.is-active {
+  color: var(--text-primary);
+}
+
+/* 标签页内容淡入微位移 */
+.updates .tab-panel {
+  display: none;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.updates .tab-panel.is-active {
+  display: flex;
+  animation: panelReveal 0.34s var(--spring) both;
+}
+
+@keyframes panelReveal {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* =========================================================================
+   5. 欧美异形立体冰箱贴图标动效与自然微倾控制
+   ========================================================================= */
+.updates .magnet-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transform: rotate(var(--tilt, -3deg));
+  transition: transform 0.38s var(--spring-pop);
+  will-change: transform;
+}
+
+.updates .setting-card:hover .magnet-icon,
+.updates .setting-row:hover .magnet-icon,
+.updates .hero-card:hover .hero-magnet-wrap {
+  transform: rotate(0deg) translateY(-4px) scale(1.07);
+}
+
+/* DeskMagnet 四色品牌磁贴悬停错动回弹 */
+.updates .dm-logo-svg .tile {
+  transition: transform 0.38s var(--spring-pop);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.updates .dm-logo-trigger:hover .dm-logo-svg .t1 {
+  transform: translate(-2px, -2px) rotate(-6deg);
+}
+.updates .dm-logo-trigger:hover .dm-logo-svg .t2 {
+  transform: translate(2px, -2px) rotate(6deg);
+}
+.updates .dm-logo-trigger:hover .dm-logo-svg .t3 {
+  transform: translate(-2px, 2px) rotate(5deg);
+}
+.updates .dm-logo-trigger:hover .dm-logo-svg .t4 {
+  transform: translate(2px, 2px) rotate(-5deg);
+}
+
+/* Logo click animation */
+.updates .dm-logo-trigger.is-popping .dm-logo-svg .t1 {
+  transform: translate(-7px, -7px) rotate(-14deg) scale(1.06);
+}
+.updates .dm-logo-trigger.is-popping .dm-logo-svg .t2 {
+  transform: translate(7px, -7px) rotate(14deg) scale(1.06);
+}
+.updates .dm-logo-trigger.is-popping .dm-logo-svg .t3 {
+  transform: translate(-7px, 7px) rotate(12deg) scale(1.06);
+}
+.updates .dm-logo-trigger.is-popping .dm-logo-svg .t4 {
+  transform: translate(7px, 7px) rotate(-12deg) scale(1.06);
+}
+
+/* =========================================================================
+   6. Bento 设置卡片、分组容器与 Material 3 弹簧开关
+   ========================================================================= */
+.updates .setting-card {
+  border-radius: 24px;
+  background: var(--card-bg);
+  padding: 18px 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  transition: background-color 0.32s var(--spring);
+}
+
+.updates .setting-group {
+  border-radius: 24px;
+  background: var(--group-bg);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: background-color 0.32s var(--spring);
+}
+
+.updates .setting-row {
+  border-radius: 18px;
+  background: var(--card-bg);
+  padding: 16px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  transition: background-color 0.28s var(--spring);
+}
+
+.updates .setting-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
+.updates .setting-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.updates .setting-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.updates .setting-desc {
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+/* Material 3 触感弹簧开关（带内部微型对勾） */
+.updates .m3-switch {
+  position: relative;
+  width: 54px;
+  height: 32px;
+  border-radius: 9999px;
+  background: var(--switch-off-bg);
+  flex-shrink: 0;
+  transition: background-color 0.3s var(--spring);
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+}
+
+.updates .m3-switch.is-on {
+  background: var(--accent);
+}
+
+.updates .m3-switch-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  background: var(--switch-thumb);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  transform: translateX(0) scale(0.86);
+  transition: transform 0.34s var(--spring-pop);
+}
+
+.updates .m3-switch.is-on .m3-switch-thumb {
+  transform: translateX(22px) scale(1);
+}
+
+.updates .m3-switch-thumb svg {
+  opacity: 0;
+  transform: scale(0.5);
+  transition:
+    opacity 0.2s ease,
+    transform 0.28s var(--spring-pop);
+}
+
+.updates .m3-switch.is-on .m3-switch-thumb svg {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* =========================================================================
+   7. Hero 更新 Bento 卡（Google 柔雾瓷蓝纯哑光底面，视觉重心）
+   ========================================================================= */
+.updates .hero-card {
+  border-radius: 24px;
+  background: var(--hero-bg);
+  padding: 24px 24px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  transition: background-color 0.36s var(--spring);
+}
+
+.updates .hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.updates .hero-info {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.updates .hero-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.updates .hero-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  background: var(--hero-badge-bg);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.updates .hero-subtag {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.updates .hero-version {
+  font-size: 32px;
+  font-weight: 850;
+  letter-spacing: -0.035em;
+  line-height: 1.1;
+  color: var(--text-primary);
+}
+
+.updates .hero-summary {
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  max-width: 430px;
+}
+
+.updates .hero-magnet-wrap {
+  flex-shrink: 0;
+  padding-right: 6px;
+  transform: rotate(var(--tilt, -7deg));
+  transition: transform 0.42s var(--spring-pop);
+}
+
+/* 内嵌纯白操作条（18px 圆角，无多余分割线） */
+.updates .hero-action-bar {
+  border-radius: 18px;
+  background: var(--card-bg);
+  padding: 14px 16px 14px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: background-color 0.36s var(--spring);
+}
+
+.updates .hero-action-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: nowrap;
+}
+
+.updates .hero-pkg-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.updates .hero-pkg-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.updates .hero-pkg-desc {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+/* 胶囊主按钮 */
+.updates .btn-pill {
+  height: 40px;
+  padding: 0 20px;
+  border-radius: 9999px;
+  font-size: 13.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  white-space: nowrap;
+  transition:
+    background-color 0.22s var(--spring),
+    color 0.22s ease,
+    transform 0.24s var(--spring-pop);
+}
+
+.updates .btn-pill:active {
+  transform: scale(0.95);
+}
+
+.updates .btn-primary {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.updates .btn-primary:hover {
+  background: var(--accent-hover);
+  transform: translateY(-1px);
+}
+
+.updates .btn-success {
+  background: var(--success);
+  color: #ffffff;
+}
+
+.updates .btn-success:hover {
+  background: var(--success-hover);
+  transform: translateY(-1px);
+}
+
+.updates .btn-tonal {
+  background: var(--group-bg);
+  color: var(--text-primary);
+}
+
+.updates .btn-tonal:hover {
+  background: var(--card-hover);
+  transform: translateY(-1px);
+}
+
+/* 下载进度条容器（丝滑展开） */
+.updates .download-progress-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.36s var(--spring),
+    opacity 0.26s ease;
+}
+
+.updates .download-progress-wrap.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.updates .download-progress-inner {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.updates .progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--group-bg);
+  overflow: hidden;
+}
+
+.updates .progress-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--accent);
+  transition:
+    width 0.12s linear,
+    background-color 0.25s ease;
+}
+
+.updates .progress-fill.is-done {
+  background: var(--success);
+}
+
+.updates .progress-stats {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+/* 极简底栏 */
+.updates .prefs-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 6px 0;
+  gap: 12px;
+  flex-wrap: nowrap;
+}
+
+.updates .version-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.updates .version-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--accent);
+  opacity: 0.7;
+}
+
+.updates .check-btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 9999px;
+  background: var(--group-bg);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition:
+    background-color 0.2s ease,
+    transform 0.22s var(--spring);
+}
+
+.updates .check-btn:hover {
+  background: var(--accent-tonal);
+  color: var(--accent);
+}
+
+.updates .check-btn.is-spinning svg {
+  animation: spinOnce 0.9s var(--spring) infinite;
+}
+
+@keyframes spinOnce {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+.settings-stage:has(.updates) {
+  container-type: size;
+  overflow: auto;
+  scrollbar-width: none;
+}
+.updates {
+  --app-region: no-drag;
+  flex: none;
+}
+.updates .tab-panel {
+  gap: 12px;
+}
+.updates .hero-summary {
+  margin: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.updates .btn-pill,
+.updates .m3-switch {
+  flex-shrink: 0;
+}
+.updates .hero-action-bar {
+  gap: 0;
+}
+.updates .download-progress-wrap.is-open {
+  margin-top: 12px;
+}
+.updates .setting-card {
+  padding: 14px 20px;
+}
+.updates .hero-card {
+  padding: 18px 22px;
+  gap: 14px;
+}
+.updates .hero-magnet-wrap svg {
+  height: 96px;
+  width: 96px;
+}
+.updates .prefs-footer {
+  padding: 0 4px;
+}
+.updates .hero-pkg-desc {
+  line-height: 1.35;
+}
+.updates .hero-action-main {
+  flex-wrap: nowrap;
+}
+.updates:has(.is-open) .tab-panel {
+  gap: 8px;
+}
+.updates:has(.is-open) .setting-card {
+  padding-block: 10px;
+}
+.updates:has(.is-open) .hero-card {
+  padding-block: 12px;
+  gap: 10px;
+}
+@container (max-height:430px) or (max-width:670px) {
+  .updates {
+    zoom: 0.82;
+  }
+}
+@container (max-height:370px) or (max-width:530px) {
+  .updates {
+    zoom: 0.7;
+  }
+}
+.stage-header:has(#settingsSeg) {
+  container-type: inline-size;
+}
+@container (max-width:640px) {
+  #settingsSeg .seg-btn svg,
+  .folder-bar:has(+ #settingsSeg) .folder-title-text {
+    display: none;
+  }
+  #settingsSeg .seg-btn {
+    padding-inline: 7px;
+  }
+}
+@container (max-width:430px) {
+  #settingsSeg {
+    zoom: 0.84;
+  }
+  .folder-bar:has(+ #settingsSeg) .back-pill span {
+    display: none;
+  }
+}
+
+html[data-theme="dark"] .updates .update-bevel {
+  flood-color: #656e7c;
+}
+html[data-update-available] [data-id="__settings__"]::after,
+html[data-update-available] #settingsSeg [data-tab="updates"]:not(.is-active)::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #3b82f6;
+  box-shadow: 0 0 0 2px var(--rail-bg);
+}
+
+.updates .hero-action-bar[hidden] {
+  display: none;
+}
+.updates .hero-card.no-package {
+  min-height: 198px;
+  justify-content: center;
+}
+.updates .hero-card.no-package .hero-magnet-wrap svg {
+  width: 122px;
+  height: 122px;
+}
+.updates .hero-card.no-package .hero-info {
+  gap: 12px;
+}
+.updates .hero-card.no-package .hero-version {
+  font-size: 36px;
+}
+@container (max-height:395px) {
+  .updates {
+    zoom: 0.76;
+  }
+}
+@container (max-height:350px) {
+  .updates {
+    zoom: 0.66;
+  }
+}
+@container (max-width:480px) {
+  .updates .setting-card {
+    gap: 8px;
+    padding-inline: 12px;
+  }
+  .updates .setting-left {
+    gap: 8px;
+  }
+  .updates .hero-card {
+    padding-inline: 14px;
+  }
+  .updates .segmented-btn {
+    padding-inline: 10px;
+  }
+}

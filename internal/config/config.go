@@ -38,6 +38,8 @@ const (
 // Everything is persisted under %AppData%\DeskMagnet\settings.json so the user's
 // real Windows Desktop directory is never modified.
 type Settings struct {
+	Language             string      `json:"language"`
+	AutoCheck            bool        `json:"autoCheck"`
 	Hotkey               string      `json:"hotkey"`
 	HotkeyScope          HotkeyScope `json:"hotkeyScope"`
 	AutoStart            bool        `json:"autoStart"`
@@ -53,6 +55,7 @@ type Settings struct {
 // DefaultSettings returns clean, non-invasive defaults.
 func DefaultSettings() Settings {
 	return Settings{
+		Language: "zh", AutoCheck: true,
 		Hotkey:               "Alt+Space",
 		HotkeyScope:          ScopeDesktopOnly,
 		AutoStart:            false,
@@ -155,6 +158,9 @@ func (s *Store) load() error {
 }
 
 func normalizeSettings(cfg Settings) Settings {
+	if cfg.Language != "en" {
+		cfg.Language = "zh"
+	}
 	if cfg.Hotkey == "" {
 		cfg.Hotkey = "Alt+Space"
 	}
