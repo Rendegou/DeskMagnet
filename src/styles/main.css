@@ -125,7 +125,6 @@ html[data-theme="dark"] {
 
 * {
   box-sizing: border-box;
-  -webkit-font-smoothing: antialiased;
   margin: 0;
   padding: 0;
 }
@@ -184,31 +183,28 @@ button {
   height: 100%;
   border-radius: var(--u30);
   background: var(--island-bg);
-  border: var(--r2) solid var(--island-border);
-  box-shadow: none;
+  border: none;
+  box-shadow: inset 0 0 0 var(--r2) var(--island-border);
   display: flex;
   overflow: hidden;
   transform-origin: top center;
-  transform: translate3d(0, calc(var(--u10) * -1), 0) scale(0.86, 0.78);
+  transform: translate3d(0, calc(var(--u10) * -1), 0) scale(0.92, 0.88);
   opacity: 0;
   pointer-events: none;
   transition:
-    transform 0.22s var(--spring-snappy),
-    opacity 0.18s ease,
-    background-color 0.24s ease,
-    border-color 0.24s ease;
-  will-change: transform, opacity;
+    transform 0.2s var(--spring-snappy),
+    opacity 0.16s ease,
+    background-color 0.24s ease;
 }
 
 body.is-open .island-shell {
-  transform: translate3d(0, 0, 0) scale(1, 1);
+  transform: none;
   opacity: 1;
   pointer-events: auto;
   transition:
-    transform 0.42s var(--spring-open),
-    opacity 0.22s ease,
-    background-color 0.24s ease,
-    border-color 0.24s ease;
+    transform 0.36s var(--spring-open),
+    opacity 0.2s ease,
+    background-color 0.24s ease;
 }
 
 /* =========================================================================
@@ -220,12 +216,12 @@ body.is-open .island-shell {
   flex: 0 0 auto;
   height: 100%;
   background: var(--rail-bg);
-  border-right: var(--r2) solid var(--rail-divider);
+  border-right: none;
+  box-shadow: inset calc(var(--r2) * -1) 0 0 var(--rail-divider);
   display: flex;
   flex-direction: column;
   padding: var(--u12) 0;
   transition: width 0.42s var(--spring-rail), background-color 0.24s ease;
-  will-change: width;
   z-index: 4;
   overflow: visible;
   --rail-item-h: 50px;
@@ -371,7 +367,6 @@ body.is-open .island-shell {
   display: flex;
   flex-direction: column;
   gap: var(--u4);
-  will-change: transform, opacity;
 }
 
 /* 滑动弹簧激活胶囊 */
@@ -392,7 +387,6 @@ body.is-open .island-shell {
     height 0.24s ease,
     opacity 0.2s ease,
     background-color 0.24s ease;
-  will-change: transform, opacity;
 }
 
 .island-shell.rail-expanded .rail-active-pill {
@@ -902,7 +896,6 @@ body.is-open .island-shell {
     transform 0.36s var(--spring-open),
     width 0.36s var(--spring-open),
     background-color 0.24s ease;
-  will-change: transform, width;
 }
 
 .seg-btn {
@@ -1048,7 +1041,6 @@ body.is-open .island-shell {
   gap: var(--u8) var(--u10);
   align-items: stretch;
   justify-items: stretch;
-  will-change: transform, opacity;
 }
 
 .stage-body.has-inbox .magnet-grid {
@@ -1208,10 +1200,11 @@ body.is-open .island-shell {
 .footer-left {
   display: inline-flex;
   align-items: center;
+  height: 100%;
   gap: var(--u6);
   min-width: 0;
   flex: 1 1 auto;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .quick-tool-pill {
@@ -1293,7 +1286,6 @@ body.is-open .island-shell {
   border-radius: var(--u18);
   cursor: pointer;
   transition: background-color 0.18s ease, box-shadow 0.18s ease;
-  will-change: transform, opacity;
 }
 
 .magnet-card.has-subtag {
@@ -1323,7 +1315,6 @@ body.is-open .island-shell {
   justify-content: center;
   transform: rotate(var(--tilt, 0deg));
   transition: transform 0.34s var(--spring-pop);
-  will-change: transform;
   position: relative;
 }
 
@@ -1483,8 +1474,8 @@ body.is-open .island-shell {
    ========================================================================= */
 .stage-footer {
   --app-region: drag;
-  height: var(--u32);
-  margin-top: var(--u8);
+  height: var(--u36);
+  margin-top: var(--u6);
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -1492,7 +1483,7 @@ body.is-open .island-shell {
   gap: var(--u8);
   padding: 0 var(--u4);
   min-width: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .footer-left,

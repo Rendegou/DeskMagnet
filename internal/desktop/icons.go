@@ -51,15 +51,15 @@ type iconCall struct {
 // NewIconService creates a cached icon provider backed by cacheDir and starts a
 // lightweight local HTTP/1.1 server for parallel WebView2 icon fetching.
 func NewIconService(cacheDir string) *IconService {
-	v2Dir := filepath.Join(cacheDir, "v2")
-	_ = os.MkdirAll(v2Dir, 0o755)
+	v4Dir := filepath.Join(cacheDir, "v4")
+	_ = os.MkdirAll(v4Dir, 0o755)
 
 	var tokBytes [12]byte
 	_, _ = rand.Read(tokBytes[:])
 	token := hex.EncodeToString(tokBytes[:])
 
 	s := &IconService{
-		cacheDir:   v2Dir,
+		cacheDir:   v4Dir,
 		token:      token,
 		idToPath:   map[string]string{},
 		mem:        map[string][]byte{},
@@ -222,14 +222,14 @@ func (s *IconService) getRawNativePNG(rawKey, path string) ([]byte, error) {
 	}
 
 	s.extractSem <- struct{}{}
-	data, err := mygo.Shell.FileIcon(path, 96)
+	data, err := mygo.Shell.FileIcon(path, 256)
 	if err != nil || len(data) == 0 {
 		if ext := filepath.Ext(path); ext != "" {
-			data, err = mygo.Shell.TypeIcon(ext, 96)
+			data, err = mygo.Shell.TypeIcon(ext, 256)
 		}
 	}
 	if err != nil || len(data) == 0 {
-		data, err = mygo.Shell.TypeIcon(".exe", 96)
+		data, err = mygo.Shell.TypeIcon(".exe", 256)
 	}
 	<-s.extractSem
 
@@ -286,9 +286,9 @@ func iconCacheKey(path, ver, style, theme string) string {
 }
 
 // BakeMagnetStickerPNG transforms any alpha-transparent icon PNG into a pre-rendered
-// 128x128 DeskMagnet 3D die-cut fridge-magnet sticker (anti-aliased white thick contour
+// 256x256 HiDPI DeskMagnet 3D die-cut fridge-magnet sticker (anti-aliased white thick contour
 // + 3D soft-rubber bevel thickness + soft ambient drop shadow).
-// Uses an O(W*H) exact separable Euclidean Distance Transform (~1ms per icon).
+// Uses an O(W*H) exact separable Euclidean Distance Transform.
 func BakeMagnetStickerPNG(rawPNG []byte, darkTheme bool) ([]byte, error) {
 	src, err := png.Decode(bytes.NewReader(rawPNG))
 	if err != nil {
@@ -296,17 +296,20 @@ func BakeMagnetStickerPNG(rawPNG []byte, darkTheme bool) ([]byte, error) {
 	}
 
 	const (
-		canvasSize = 128
-		iconBox    = 88
-		padX       = (canvasSize - iconBox) / 2 // 20
-		padY       = 14                         // leave extra room at bottom for 3D bevel + shadow
-		dilateR    = 6.4                        // smooth white die-cut sticker thickness
-		bevelDY    = 5                          // 3D soft-rubber bevel offset
-		shadowDY   = 10                         // soft drop shadow offset
-		shadowBlur = 6.5                        // smooth shadow feathering radius
+		canvasSize = 256
+		iconBox    = 176
+		padX       = (canvasSize - iconBox) / 2 // 40
+		padY       = 28                         // leave extra room at bottom for 3D bevel + shadow
+		dilateR    = 12.8                       // smooth white die-cut sticker thickness
+		bevelDY    = 10                         // 3D soft-rubber bevel offset
+		shadowDY   = 20                         // soft drop shadow offset
+		shadowBlur = 13.0                       // smooth shadow feathering radius
 	)
 
-	// 1. Scale/center source icon into 128x128 NRGBA buffer
+	// 1. Scale/center source icon into 256x256 NRGBA buffer.
+	// If Windows IShellItemImageFactory returned a legacy small icon boxed inside a hollow
+	// 256x256 Explorer frame, strip the outer frame so the actual icon fills the magnet cleanly.
+	src = stripWindowsSmallIconFrame(src)
 	iconLayer := image.NewNRGBA(image.Rect(0, 0, canvasSize, canvasSize))
 	sb := src.Bounds()
 	sw, sh := sb.Dx(), sb.Dy()
@@ -419,6 +422,85 @@ func BakeMagnetStickerPNG(rawPNG []byte, darkTheme bool) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// stripWindowsSmallIconFrame detects the Windows Explorer 256px boxed-small-icon frame
+// (1-4px faint border at the outer edge, wide empty transparent moat from ~5%-20% inward,
+// and a small legacy 32-64px icon centered inside) and crops cleanly to the inner icon.
+func stripWindowsSmallIconFrame(src image.Image) image.Image {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w < 128 || h < 128 {
+		return src
+	}
+
+	outer := max(6, w/24) // skip the 1-4px Explorer hairline border
+	inner := w / 5        // 20% inward moat boundary
+	if inner <= outer+4 || inner*2 >= w || inner*2 >= h {
+		return src
+	}
+
+	// Verify the moat ring (between outer and inner from all 4 sides) is completely empty.
+	for y := outer; y < h-outer; y++ {
+		for x := outer; x < w-outer; x++ {
+			inMoat := x < inner || x >= w-inner || y < inner || y >= h-inner
+			if !inMoat {
+				continue
+			}
+			_, _, _, a := src.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			if a>>8 >= 16 {
+				return src
+			}
+		}
+	}
+
+	// Find tight bounding box of the centered inner icon inside [inner..w-inner).
+	minX, minY := w, h
+	maxX, maxY := -1, -1
+	for y := inner; y < h-inner; y++ {
+		for x := inner; x < w-inner; x++ {
+			_, _, _, a := src.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			if a>>8 >= 16 {
+				if x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if y > maxY {
+					maxY = y
+				}
+			}
+		}
+	}
+	if maxX < minX || maxY < minY {
+		return src
+	}
+
+	cw, ch := maxX-minX+1, maxY-minY+1
+	if cw < 16 || ch < 16 {
+		return src
+	}
+
+	// Keep square aspect around the cropped inner icon with 2px breathing room.
+	side := max(cw, ch) + 4
+	cx := (minX + maxX) / 2
+	cy := (minY + maxY) / 2
+	x0 := max(outer, cx-side/2)
+	y0 := max(outer, cy-side/2)
+	x1 := min(w-outer, x0+side)
+	y1 := min(h-outer, y0+side)
+
+	cropped := image.NewNRGBA(image.Rect(0, 0, x1-x0, y1-y0))
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			cropped.Set(x-x0, y-y0, src.At(b.Min.X+x, b.Min.Y+y))
+		}
+	}
+	return cropped
 }
 
 // overRGBA performs standard Porter-Duff source-over compositing in premultiplied RGB space.

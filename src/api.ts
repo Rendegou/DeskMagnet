@@ -39,7 +39,7 @@ function createPreviewBootstrap(): BootstrapPayload {
     theme: { mode: "system", resolved: dark ? "dark" : "light" },
     hotkeyActive: true,
     platform: "windows",
-    appVersion: "1.1.1",
+    appVersion: "1.1.2",
     folderColors: [],
   };
 }
