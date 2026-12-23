@@ -121,6 +121,7 @@ const english = {
   新增桌面项: "New desktop item",
   仅桌面: "Desktop",
   全局: "Global",
+  免游戏: "No Games",
   "全局 · 避开游戏": "Global · No Games",
   游戏中屏蔽快捷键: "Disable shortcut in games",
   "全局模式下检测到游戏或全屏窗口时自动放行按键，避免误触弹出":

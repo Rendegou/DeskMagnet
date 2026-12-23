@@ -212,11 +212,11 @@ body.is-open .island-shell {
 }
 
 /* =========================================================================
-   2. 左侧 88px 短标窄轨 <-> 236px 展开侧栏（方案 2 + 方案 4 融合 · 严格零滚动条）
+   2. 左侧自适应窄轨 <-> 展开侧栏（方案 2 + 方案 4 融合 · 严格零滚动条）
    ========================================================================= */
 .rail-wrap {
   position: relative;
-  width: var(--u88);
+  width: clamp(76px, 10%, var(--u88));
   flex: 0 0 auto;
   height: 100%;
   background: var(--rail-bg);
@@ -228,10 +228,12 @@ body.is-open .island-shell {
   will-change: width;
   z-index: 4;
   overflow: visible;
+  --rail-item-h: 50px;
 }
 
 .island-shell.rail-expanded .rail-wrap {
-  width: var(--u236);
+  width: clamp(196px, 24%, 228px);
+  --rail-item-h: var(--u44);
 }
 
 /* 磁轨边缘把手（宽度 14px，右侧 -5*√2） */
@@ -378,7 +380,7 @@ body.is-open .island-shell {
   left: var(--u8);
   right: var(--u8);
   top: 0;
-  height: 50px;
+  height: var(--rail-item-h);
   border-radius: var(--u16);
   background: var(--rail-active-bg);
   box-shadow: var(--rail-active-shadow);
@@ -386,8 +388,8 @@ body.is-open .island-shell {
   pointer-events: none;
   opacity: 1;
   transition:
-    transform 0.38s var(--spring-open),
-    height 0.28s ease,
+    transform 0.34s var(--spring-open),
+    height 0.24s ease,
     opacity 0.2s ease,
     background-color 0.24s ease;
   will-change: transform, opacity;
@@ -406,7 +408,7 @@ body.is-open .island-shell {
   position: relative;
   z-index: 1;
   width: 100%;
-  height: 50px;
+  height: var(--rail-item-h);
   border-radius: var(--u16);
   display: flex;
   flex-direction: column;
@@ -419,7 +421,7 @@ body.is-open .island-shell {
 }
 
 .island-shell.rail-expanded .rail-item {
-  height: var(--u44);
+  height: var(--rail-item-h);
   flex-direction: row;
   justify-content: flex-start;
   gap: 0;
@@ -788,13 +790,17 @@ body.is-open .island-shell {
    3. 右侧主舞台 · 严格零滚动条 5x4 空间分页矩阵
    ========================================================================= */
 .main-stage {
+  container-type: inline-size;
+  container-name: stage;
   flex: 1;
   min-width: 0;
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding: var(--u18) var(--u22) var(--u14);
+  padding: var(--u18) clamp(var(--u14), 2.6%, var(--u22)) var(--u14);
   overflow: hidden;
+  --magnet-visual-size: clamp(44px, 7.6cqi, 52px);
+  --magnet-baked-size: clamp(46px, 8cqi, 54px);
 }
 
 .stage-header {
@@ -802,26 +808,27 @@ body.is-open .island-shell {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--u12);
-  margin-bottom: var(--u14);
+  gap: var(--u10);
+  margin-bottom: var(--u12);
   height: var(--u44);
   flex-shrink: 0;
+  min-width: 0;
 }
 
 /* 搜索胶囊 */
 .search-box {
   --app-region: no-drag;
   position: relative;
-  flex: 1;
-  min-width: 140px;
-  max-width: 280px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 300px;
   height: var(--u42);
   border-radius: var(--pill);
   background: var(--surface-elevated);
   border: var(--r2) solid var(--input-border);
   display: flex;
   align-items: center;
-  padding: 0 var(--u14);
+  padding: 0 var(--u12);
   gap: var(--u8);
   transition: border-color 0.2s ease, background-color 0.2s ease;
 }
@@ -1048,19 +1055,17 @@ body.is-open .island-shell {
   grid-template-rows: repeat(3, minmax(0, 1fr));
 }
 
-/* 方案 B · 顶浮岛内置轻量「待整理收件箱」零滚动内联条 */
+/* 方案 B · 顶浮岛内置轻量「待整理收件箱」两行自适应零重叠卡片 */
 .inbox-drawer {
-  height: var(--u56);
-  margin-bottom: var(--u10);
-  padding: 0 var(--u12);
+  margin-bottom: var(--u8);
+  padding: var(--u8) var(--u12);
   border-radius: var(--u18);
   background: var(--surface-elevated);
   border: var(--r2) solid var(--input-border);
   box-shadow: var(--rail-active-shadow);
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--u10);
+  flex-direction: column;
+  gap: var(--u6);
   flex-shrink: 0;
   overflow: hidden;
   animation: headerCrossIn 0.28s var(--spring-open) both;
@@ -1070,39 +1075,45 @@ body.is-open .island-shell {
   display: none;
 }
 
+.inbox-top-row,
+.inbox-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--u8);
+  min-width: 0;
+}
+
+.inbox-action-row {
+  padding-top: var(--u6);
+  border-top: var(--r2) solid var(--rail-divider);
+}
+
 .inbox-left {
   display: flex;
   align-items: center;
-  gap: var(--u10);
+  gap: var(--u8);
   min-width: 0;
-  flex: 1;
+  flex: 1 1 auto;
 }
 
 .inbox-icon-slot {
-  width: var(--u36);
-  height: var(--u36);
+  width: var(--u28);
+  height: var(--u28);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
 
-.inbox-meta {
-  display: flex;
-  flex-direction: column;
-  gap: var(--u2);
-  min-width: 0;
-}
-
-.inbox-title-row {
-  display: flex;
-  align-items: center;
-  gap: var(--u6);
-  min-width: 0;
+.inbox-icon-slot img,
+.inbox-icon-slot svg {
+  width: var(--u28);
+  height: var(--u28);
 }
 
 .inbox-badge {
-  height: var(--u16);
+  height: var(--u18);
   padding: 0 var(--u6);
   border-radius: var(--pill);
   background: rgba(239, 100, 97, 0.14);
@@ -1111,10 +1122,13 @@ body.is-open .island-shell {
   font-weight: 700;
   display: inline-flex;
   align-items: center;
+  white-space: nowrap;
   flex-shrink: 0;
 }
 
 .inbox-name {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: var(--r2-9);
   font-weight: 600;
   color: var(--text-primary);
@@ -1123,21 +1137,24 @@ body.is-open .island-shell {
   text-overflow: ellipsis;
 }
 
-.inbox-sub {
-  font-size: var(--r2-8);
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.inbox-actions {
-  display: flex;
+.inbox-nav-actions,
+.inbox-cat-group {
+  display: inline-flex;
   align-items: center;
   gap: var(--u4);
   flex-shrink: 0;
+  min-width: 0;
+}
+
+.inbox-row-label {
+  font-size: var(--r2-8);
+  color: var(--text-muted);
+  white-space: nowrap;
+  margin-right: var(--u4);
 }
 
 .inbox-chip {
-  height: var(--u26);
+  height: var(--u24);
   padding: 0 var(--u8);
   border-radius: var(--pill);
   background: var(--rail-bg);
@@ -1147,6 +1164,8 @@ body.is-open .island-shell {
   display: inline-flex;
   align-items: center;
   gap: var(--u4);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color 0.16s ease, color 0.16s ease, transform 0.22s var(--spring-pop);
 }
 
@@ -1161,22 +1180,16 @@ body.is-open .island-shell {
   color: var(--accent-fg);
 }
 
-.inbox-divider {
-  width: var(--r2);
-  height: var(--u18);
-  background: var(--rail-divider);
-  margin: 0 var(--u2);
-}
-
 .inbox-icon-btn {
-  width: var(--u26);
-  height: var(--u26);
+  width: var(--u24);
+  height: var(--u24);
   border-radius: var(--pill);
   background: var(--rail-bg);
   color: var(--text-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   transition: background-color 0.16s ease, color 0.16s ease, transform 0.22s var(--spring-pop);
 }
 
@@ -1195,8 +1208,10 @@ body.is-open .island-shell {
 .footer-left {
   display: inline-flex;
   align-items: center;
-  gap: var(--u8);
+  gap: var(--u6);
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
 }
 
 .quick-tool-pill {
@@ -1211,6 +1226,8 @@ body.is-open .island-shell {
   display: inline-flex;
   align-items: center;
   gap: var(--u6);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color 0.16s ease, color 0.16s ease, transform 0.22s var(--spring-pop), border-color 0.16s ease;
 }
 
@@ -1238,6 +1255,8 @@ body.is-open .island-shell {
   display: inline-flex;
   align-items: center;
   gap: var(--u6);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color 0.16s ease, transform 0.24s var(--spring-pop);
 }
 
@@ -1296,8 +1315,8 @@ body.is-open .island-shell {
 }
 
 .magnet-visual {
-  width: 52px;
-  height: 52px;
+  width: var(--magnet-visual-size);
+  height: var(--magnet-visual-size);
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -1324,8 +1343,8 @@ body.is-open .island-shell {
 }
 
 .magnet-baked-img {
-  width: 54px;
-  height: 54px;
+  width: var(--magnet-baked-size);
+  height: var(--magnet-baked-size);
   object-fit: contain;
   display: block;
   pointer-events: none;
@@ -1470,7 +1489,10 @@ body.is-open .island-shell {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--u8);
   padding: 0 var(--u4);
+  min-width: 0;
+  overflow: hidden;
 }
 
 .footer-left,
@@ -1483,15 +1505,17 @@ body.is-open .island-shell {
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
-  gap: var(--u8);
+  gap: var(--u6);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .kbd-chip {
   display: inline-flex;
   align-items: center;
-  height: var(--u20);
-  padding: 0 var(--u6);
+  gap: var(--u4);
+  height: var(--u22);
+  padding: 0 var(--u8);
   border-radius: var(--u6);
   background: var(--rail-bg);
   border: var(--r2) solid var(--input-border);
@@ -1499,6 +1523,13 @@ body.is-open .island-shell {
   font-size: var(--r2-8);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.kbd-chip-extra {
+  color: var(--text-muted);
+  font-weight: 500;
 }
 
 .pager-capsule {
@@ -1510,6 +1541,8 @@ body.is-open .island-shell {
   border-radius: var(--pill);
   background: var(--rail-bg);
   border: var(--r2) solid var(--rail-divider);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .pager-nav-btn {
@@ -1572,7 +1605,32 @@ body.is-open .island-shell {
   font-weight: 600;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
-  padding-right: var(--u4);
+  padding: 0 var(--u4);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 容器自适应：随主舞台实际宽度自动收紧间距与次要元素，杜绝文字换行与硬编码宽度挤压 */
+@container stage (max-width: 680px) {
+  .seg-btn {
+    padding: 0 var(--u8);
+  }
+  .kbd-chip-extra,
+  .footer-total,
+  .pager-dots {
+    display: none;
+  }
+}
+
+@container stage (max-width: 580px) {
+  .quick-tool-pill,
+  .inbox-pill {
+    padding: 0 var(--u8);
+    gap: var(--u4);
+  }
+  .inbox-row-label {
+    display: none;
+  }
 }
 
 /* =========================================================================
@@ -1712,7 +1770,7 @@ body.is-open .island-shell {
 
 .hotkey-recorder {
   height: var(--u36);
-  min-width: 148px;
+  min-width: 120px;
   padding: 0 var(--u14);
   border-radius: var(--pill);
   background: var(--rail-bg);
@@ -1724,6 +1782,7 @@ body.is-open .island-shell {
   font-size: var(--r2-9);
   font-weight: 600;
   color: var(--text-primary);
+  white-space: nowrap;
   transition: border-color 0.2s ease, transform 0.24s var(--spring-pop), background-color 0.2s ease;
 }
 
@@ -1767,6 +1826,8 @@ body.is-open .island-shell {
   color: var(--text-secondary);
   font-size: var(--r2-8);
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color 0.16s ease, color 0.16s ease, transform 0.22s var(--spring-pop);
 }
 
@@ -1912,7 +1973,9 @@ body.is-open .island-shell {
   position: absolute;
   top: 0;
   left: 0;
-  width: 248px;
+  min-width: 224px;
+  width: max-content;
+  max-width: min(280px, calc(100% - var(--u28)));
   border-radius: var(--u20);
   background: var(--surface-elevated);
   border: var(--r2) solid var(--island-border);
@@ -2125,7 +2188,7 @@ body.is-open .island-shell {
   position: absolute;
   top: var(--u48);
   left: 104px;
-  width: 296px;
+  width: min(296px, calc(100% - var(--u28)));
   border-radius: var(--u20);
   background: var(--surface-elevated);
   border: var(--r2) solid var(--island-border);
@@ -2139,7 +2202,7 @@ body.is-open .island-shell {
 }
 
 .island-shell.rail-expanded .customizer-pop {
-  left: 252px;
+  left: 244px;
 }
 
 .customizer-pop[hidden] {

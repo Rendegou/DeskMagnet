@@ -328,7 +328,7 @@ func main() {
 		return
 	}
 	mygo.App.SetName("DeskMagnet")
-	mygo.App.SetVersion("1.1.0")
+	mygo.App.SetVersion("1.1.1")
 
 	if !mygo.App.RequestSingleInstanceLock() {
 		return

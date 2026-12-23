@@ -170,7 +170,7 @@ const state: AppState = {
   },
   theme: { mode: "system", resolved: "light" },
   hotkeyError: "",
-  appVersion: "1.1.0",
+  appVersion: "1.1.1",
 };
 
 const dom = {
@@ -438,6 +438,16 @@ function changeRailPage(delta: -1 | 1) {
   renderRail(delta);
 }
 
+function layoutOffsetTop(el: HTMLElement, ancestor: HTMLElement): number {
+  let top = 0;
+  let node: HTMLElement | null = el;
+  while (node && node !== ancestor) {
+    top += node.offsetTop;
+    node = node.offsetParent as HTMLElement | null;
+  }
+  return top;
+}
+
 function updateRailActivePill() {
   const activeBtn = dom.railNav.querySelector<HTMLElement>(
     `.rail-item[data-id="${CSS.escape(state.activeView)}"]`
@@ -456,12 +466,13 @@ function updateRailActivePill() {
     dom.railActivePill.classList.add("is-hidden");
     return;
   }
-  const navRect = dom.railNav.getBoundingClientRect();
-  const btnRect = activeBtn.getBoundingClientRect();
-  const offsetY = btnRect.top - navRect.top;
+  // Use pure layout offsets (immune to ancestor transform: scale() during hotkey open animation)
+  const offsetY = layoutOffsetTop(activeBtn, dom.railNav);
+  const pillH = activeBtn.offsetHeight;
+  if (pillH <= 0) return;
   dom.railActivePill.classList.remove("is-hidden");
   dom.railActivePill.style.transform = `translate3d(0, ${Math.round(offsetY)}px, 0)`;
-  dom.railActivePill.style.height = `${Math.round(btnRect.height)}px`;
+  dom.railActivePill.style.height = `${Math.round(pillH)}px`;
 }
 
 function bindTooltip(el: HTMLElement, text: string) {
@@ -583,7 +594,7 @@ function positionContextMenu(
   if (anchor === "rail") {
     // Open cleanly to the right of the left rail so sidebar labels are never obscured.
     const railEl = dom.islandShell.querySelector<HTMLElement>(".rail-wrap");
-    const railW = railEl ? railEl.getBoundingClientRect().width : state.railExpanded ? 236 : 88;
+    const railW = railEl ? railEl.offsetWidth : state.railExpanded ? 228 : 88;
     left = railW + 16;
     top = clientY - shellRect.top - 16;
   } else {
@@ -845,6 +856,10 @@ function openFolderCustomizer(folderId: string) {
   closeContextMenu();
   state.editingFolderId = folderId;
   renderFolderCustomizer(folder);
+  const railEl = dom.islandShell.querySelector<HTMLElement>(".rail-wrap");
+  if (railEl) {
+    dom.folderCustomizer.style.left = `${Math.round(railEl.offsetWidth + 16)}px`;
+  }
   dom.folderCustomizer.hidden = false;
 }
 
@@ -1135,12 +1150,12 @@ function renderInboxDrawer() {
           item.folderColor || "#3B82F6",
           item.folderDark || "#2563EB",
           item.folderStamp || "star",
-          34,
+          28,
           item.folderBadge
         )
       : item.useNativeIcon || state.settings.iconStyle === "native"
-      ? makeNativeMagnetIcon(item.iconUrl, state.settings.iconStyle, state.theme.resolved, 36)
-      : makeFileMagnet(item.badgeColor || "#64748B", item.ext || "FILE", "#FFFFFF", 34);
+      ? makeNativeMagnetIcon(item.iconUrl, state.settings.iconStyle, state.theme.resolved, 30)
+      : makeFileMagnet(item.badgeColor || "#64748B", item.ext || "FILE", "#FFFFFF", 28);
 
   const catButtons =
     item.kind === "folder"
@@ -1163,33 +1178,34 @@ function renderInboxDrawer() {
       : "";
 
   dom.inboxDrawer.innerHTML = `
-    <div class="inbox-left">
-      <div class="inbox-icon-slot">${iconHtml}</div>
-      <div class="inbox-meta">
-        <div class="inbox-title-row">
-          <span class="inbox-badge">${t("新增")} ${state.inboxIdx + 1}/${newItems.length}</span>
-          <span class="inbox-name" title="${escapeAttr(item.name)}">${escapeHtml(item.name)}</span>
-        </div>
-        <div class="inbox-sub">${t("一键归类、置顶或点「已阅」完成整理")}</div>
+    <div class="inbox-top-row">
+      <div class="inbox-left">
+        <div class="inbox-icon-slot">${iconHtml}</div>
+        <span class="inbox-badge">${t("新增")} ${state.inboxIdx + 1}/${newItems.length}</span>
+        <span class="inbox-name" title="${escapeAttr(item.name)}">${escapeHtml(item.name)}</span>
+      </div>
+      <div class="inbox-nav-actions">
+        ${navButtons}
+        <button class="inbox-icon-btn" id="inboxDoneBtn" title="${t("标记当前项为已阅")}">
+          ${kubaiIcon("check", 14)}
+        </button>
+        ${
+          newItems.length > 1
+            ? `<button class="inbox-chip" id="inboxDoneAllBtn">${t("全部已阅")}</button>`
+            : ""
+        }
+        <button class="inbox-icon-btn" id="inboxCloseBtn" title="${t("收起待整理条")}">
+          ${kubaiIcon("x", 12)}
+        </button>
       </div>
     </div>
-    <div class="inbox-actions">
-      ${catButtons}
+    <div class="inbox-action-row">
+      <div class="inbox-cat-group">
+        <span class="inbox-row-label">${t("快速归类")}</span>
+        ${catButtons}
+      </div>
       <button class="inbox-chip${item.pinned ? " is-current" : ""}" id="inboxPinBtn" title="${t("置顶并完成整理")}">
         ${kubaiIcon("pin", 12)}<span>${t("置顶")}</span>
-      </button>
-      <span class="inbox-divider"></span>
-      ${navButtons}
-      <button class="inbox-icon-btn" id="inboxDoneBtn" title="${t("标记当前项为已阅")}">
-        ${kubaiIcon("check", 14)}
-      </button>
-      ${
-        newItems.length > 1
-          ? `<button class="inbox-chip" id="inboxDoneAllBtn">${t("全部已阅")}</button>`
-          : ""
-      }
-      <button class="inbox-icon-btn" id="inboxCloseBtn" title="${t("收起待整理条")}">
-        ${kubaiIcon("x", 12)}
       </button>
     </div>
   `;
@@ -1438,12 +1454,16 @@ function ensureFolderRailPage(folderId: string) {
 
 function renderFooter() {
   const pages = totalGridPages();
-  const scopeTag =
-    state.settings.hotkeyScope === "desktop_only"
-      ? t("仅桌面")
-      : state.settings.disableInGames
-      ? t("全局 · 避开游戏")
-      : t("全局");
+  const isGlobal = state.settings.hotkeyScope === "global";
+  const scopeTag = !isGlobal ? t("仅桌面") : t("全局");
+  const gameHint =
+    isGlobal && state.settings.disableInGames
+      ? `<span class="kbd-chip-extra">· ${t("免游戏")}</span>`
+      : "";
+  const kbdTitle =
+    isGlobal && state.settings.disableInGames
+      ? t("全局模式下检测到游戏或全屏窗口时自动放行按键，避免误触弹出")
+      : `${state.settings.hotkey} · ${scopeTag}`;
   const newCount = getNewInboxItems().length;
   const hiddenIcons = state.settings.hideDesktopIcons;
 
@@ -1451,7 +1471,7 @@ function renderFooter() {
     newCount > 0
       ? `<button id="inboxTogglePill" class="inbox-pill${state.inboxOpen ? " is-open" : ""}" title="${t("查看待整理的桌面新增项")}">
           <span class="inbox-pulse-dot" aria-hidden="true"></span>
-          <span>${t("新增")} ${newCount} ${t("项")}</span>
+          <span>${t("新增")} ${newCount}</span>
         </button>`
       : "";
 
@@ -1466,10 +1486,10 @@ function renderFooter() {
 
   const leftHint = `
     <div class="footer-left">
-      <span class="kbd-chip">${escapeHtml(state.settings.hotkey)} · ${scopeTag}</span>
+      <span class="kbd-chip" title="${escapeAttr(kbdTitle)}">${escapeHtml(state.settings.hotkey)} · ${scopeTag}${gameHint}</span>
       ${hideIconsBtnHtml}
       ${inboxPillHtml}
-      <span class="footer-hint">${t("共")} ${state.results.length} ${t("项")}</span>
+      <span class="footer-hint footer-total">${t("共")} ${state.results.length} ${t("项")}</span>
     </div>
   `;
 
@@ -1985,11 +2005,28 @@ function bindGlobalEvents() {
   dom.railToggleIcon.innerHTML = kubaiIcon("chevronRight", 16);
   dom.railToggleBtn.addEventListener("click", () => toggleRail());
   dom.railEdgeHandle.addEventListener("click", () => toggleRail());
-  dom.islandShell.querySelector(".rail-wrap")?.addEventListener("transitionend", (e) => {
+
+  const railWrapEl = dom.islandShell.querySelector<HTMLElement>(".rail-wrap");
+  railWrapEl?.addEventListener("transitionend", (e) => {
     if ((e as TransitionEvent).propertyName === "width") {
       updateRailActivePill();
+      if (!dom.folderCustomizer.hidden) {
+        dom.folderCustomizer.style.left = `${Math.round(railWrapEl.offsetWidth + 16)}px`;
+      }
     }
   });
+
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => {
+      updateRailActivePill();
+      const seg = document.getElementById("segControl");
+      if (seg) updateSegThumb(seg, "segThumb", `[data-cat="${state.category}"]`);
+      const sSeg = document.getElementById("settingsSeg");
+      if (sSeg) updateSegThumb(sSeg, "settingsSegThumb", `[data-tab="${state.settingsTab}"]`);
+    });
+    ro.observe(dom.railNav);
+    ro.observe(dom.stageHeader);
+  }
 
   // Clicking outside context menu or folder customizer closes them
   dom.islandShell.addEventListener("mousedown", (e) => {
@@ -2223,7 +2260,7 @@ async function boot() {
     changeLanguage(state.settings.language);
     if (state.settings.autoCheck && deskApi.isNative()) void checkUpdate();
     state.hotkeyError = bootData.hotkeyError || "";
-    state.appVersion = bootData.appVersion || "1.1.0";
+    state.appVersion = bootData.appVersion || "1.1.1";
     applyTheme(bootData.theme);
     toggleRail(bootData.settings.railExpanded, false);
 
