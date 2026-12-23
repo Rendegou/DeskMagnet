@@ -38,22 +38,23 @@ type aliasIndex struct {
 }
 
 type indexedEntry struct {
-	item            desktop.DesktopItem
-	nameLower       string
-	nameRunes       []rune
-	pinyinSyllables []string
-	pinyinInitials  string
-	acronym         string
-	targetStem      string
-	descLower       string
-	descSyllables   []string
-	descInitials    string
-	aliases         []aliasIndex
-	extLower        string
-	parentLower     string
-	parentSyllables []string
-	parentInitials  string
-	isChildFile     bool
+	item                desktop.DesktopItem
+	nameLower           string
+	nameRunes           []rune
+	pinyinSyllables     []string
+	pinyinInitials      string
+	pinyinInitialsRunes []rune
+	acronym             string
+	targetStem          string
+	descLower           string
+	descSyllables       []string
+	descInitials        string
+	aliases             []aliasIndex
+	extLower            string
+	parentLower         string
+	parentSyllables     []string
+	parentInitials      string
+	isChildFile         bool
 }
 
 // Engine maintains a pre-indexed in-memory table for sub-millisecond bilingual,
@@ -181,12 +182,13 @@ func buildIndex(item desktop.DesktopItem, isChild bool) indexedEntry {
 	}
 
 	return indexedEntry{
-		item:            item,
-		nameLower:       nameLower,
-		nameRunes:       []rune(nameLower),
-		pinyinSyllables: syllables,
-		pinyinInitials:  pyInit,
-		acronym:         acronym,
+		item:                item,
+		nameLower:           nameLower,
+		nameRunes:           []rune(nameLower),
+		pinyinSyllables:     syllables,
+		pinyinInitials:      pyInit,
+		pinyinInitialsRunes: []rune(pyInit),
+		acronym:             acronym,
 		targetStem:      targetStem,
 		descLower:       descLower,
 		descSyllables:   descSyls,
@@ -290,7 +292,7 @@ func matchSyllablesFrom(syllables []string, tok string) bool {
 	if strings.HasPrefix(tok, syl) && matchSyllablesFrom(syllables[1:], tok[len(syl):]) {
 		return true
 	}
-	if len(syllables) > 1 && tok[0] == syl[0] && matchSyllablesFrom(syllables[1:], tok[1:]) {
+	if len(syl) > 1 && len(syllables) > 1 && tok[0] == syl[0] && matchSyllablesFrom(syllables[1:], tok[1:]) {
 		return true
 	}
 	return false
@@ -325,6 +327,29 @@ func (e *Engine) Query(view, category, rawQuery string) SearchResponse {
 	e.mu.RUnlock()
 
 	tokens := strings.Fields(q)
+	type parsedToken struct {
+		raw         string
+		runes       []rune
+		hasNonASCII bool
+	}
+	var parsedTokens []parsedToken
+	if len(tokens) > 0 {
+		parsedTokens = make([]parsedToken, len(tokens))
+		for i, tok := range tokens {
+			nonASCII := false
+			for _, r := range tok {
+				if r >= 0x80 {
+					nonASCII = true
+					break
+				}
+			}
+			parsedTokens[i] = parsedToken{
+				raw:         tok,
+				runes:       []rune(tok),
+				hasNonASCII: nonASCII,
+			}
+		}
+	}
 	results := make([]SearchResult, 0, len(pool))
 
 	for i := range pool {
@@ -352,8 +377,9 @@ func (e *Engine) Query(view, category, rawQuery string) SearchResponse {
 		totalScore := 0
 		hlFrom, hlTo := -1, -1
 		matchedAll := true
-		for _, tok := range tokens {
-			sc, hf, ht := scoreToken(entry, tok)
+		for i := range parsedTokens {
+			pt := &parsedTokens[i]
+			sc, hf, ht := scoreToken(entry, pt.raw, pt.runes, pt.hasNonASCII)
 			if sc <= 0 {
 				matchedAll = false
 				break
@@ -410,12 +436,11 @@ func baseBonus(entry *indexedEntry) int {
 	return b
 }
 
-func scoreToken(entry *indexedEntry, tok string) (score, hlFrom, hlTo int) {
+func scoreToken(entry *indexedEntry, tok string, tokRunes []rune, hasNonASCII bool) (score, hlFrom, hlTo int) {
 	hlFrom, hlTo = -1, -1
 	if tok == "" {
 		return 1, -1, -1
 	}
-	tokRunes := []rune(tok)
 	tokLen := len(tokRunes)
 
 	// 1. Exact display name match
@@ -443,7 +468,7 @@ func scoreToken(entry *indexedEntry, tok string) (score, hlFrom, hlTo int) {
 	}
 
 	// 5. Bilingual alias match (e.g. "以撒" / "以撒的结合" / "yisa" / "ys" -> "The Binding of Isaac Rebirth")
-	if aliasScore := scoreAliases(entry.aliases, tok, tokLen); aliasScore > 0 {
+	if aliasScore := scoreAliases(entry.aliases, tok, tokLen, hasNonASCII); aliasScore > 0 {
 		return aliasScore, -1, -1
 	}
 
@@ -496,7 +521,7 @@ func scoreToken(entry *indexedEntry, tok string) (score, hlFrom, hlTo int) {
 		return 300, -1, -1
 	}
 	if tokLen >= 3 {
-		if sc := fuzzySubsequenceScore([]rune(entry.pinyinInitials), tokRunes, tokLen*2+2); sc > 0 {
+		if sc := fuzzySubsequenceScore(entry.pinyinInitialsRunes, tokRunes, tokLen*2+2); sc > 0 {
 			return sc + 40, -1, -1
 		}
 	}
@@ -524,15 +549,7 @@ func scoreToken(entry *indexedEntry, tok string) (score, hlFrom, hlTo int) {
 	return 0, -1, -1
 }
 
-func scoreAliases(aliases []aliasIndex, tok string, tokLen int) int {
-	hasNonASCII := false
-	for _, r := range tok {
-		if r >= 0x80 {
-			hasNonASCII = true
-			break
-		}
-	}
-
+func scoreAliases(aliases []aliasIndex, tok string, tokLen int, hasNonASCII bool) int {
 	best := 0
 	for i := range aliases {
 		a := &aliases[i]

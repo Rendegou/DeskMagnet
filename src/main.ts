@@ -13,6 +13,8 @@ import {
 import type {
   DesktopItem,
   DesktopSnapshot,
+  DriveSearchItem,
+  DriveStatus,
   FolderEntry,
   HotkeyScope,
   IconStyle,
@@ -112,7 +114,7 @@ interface AppState {
   railExpanded: boolean;
   railPage: number;
   activeView: string; // "all" | folder.id | "__settings__"
-  settingsTab: "general" | "appearance" | "updates";
+  settingsTab: "general" | "appearance" | "drives" | "updates";
   category: string;
   query: string;
   page: number;
@@ -124,6 +126,9 @@ interface AppState {
 
   snapshot: DesktopSnapshot;
   results: SearchResult[];
+  drives: DriveStatus[];
+  diskTotal: number;
+  diskDurationMs: number;
   settings: Settings;
   theme: ThemeState;
   hotkeyError: string;
@@ -153,6 +158,9 @@ const state: AppState = {
     updatedAt: 0,
   },
   results: [],
+  drives: [],
+  diskTotal: 0,
+  diskDurationMs: 0,
   settings: {
     language: "zh",
     autoCheck: true,
@@ -167,10 +175,13 @@ const state: AppState = {
     closeOnBlur: true,
     includePublicDesktop: true,
     railExpanded: false,
+    idleSuspend: true,
+    indexedDrives: [],
+    indexSkipNoise: true,
   },
   theme: { mode: "system", resolved: "light" },
   hotkeyError: "",
-  appVersion: "1.1.2",
+  appVersion: "1.1.3",
 };
 
 const dom = {
@@ -201,9 +212,12 @@ const dom = {
 };
 
 let searchSeq = 0;
+let searchDebounceTimer: number | null = null;
+let searchComposing = false;
 let toastTimer: number | null = null;
 let wheelLockUntil = 0;
 let railWheelLockUntil = 0;
+const renderedPageItems = new Map<string, SearchResult>();
 
 // =========================================================================
 // Theme & Toast
@@ -738,6 +752,42 @@ function openContextMenu(
   }
   if (!folder && !item) return;
 
+  // Disk index results have a focused context menu (open, reveal, copy full path)
+  if (item && item.id.startsWith("disk:")) {
+    const diskPath = item.path;
+    const diskName = item.name;
+    dom.contextMenu.innerHTML = `
+      <div class="ctx-meta-header"><span>${escapeHtml(diskName)}</span><span class="ctx-meta-val">${escapeHtml(item.ext || "FILE")}</span></div>
+      <button class="ctx-item" data-disk-act="open">
+        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>${t("打开")}</span></span>
+      </button>
+      <button class="ctx-item" data-disk-act="reveal">
+        <span class="ctx-item-left">${kubaiIcon("search", 14)}<span>${t("在资源管理器中定位")}</span></span>
+      </button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-disk-act="copy">
+        <span class="ctx-item-left">${kubaiIcon("check", 14)}<span>${t("复制完整路径")}</span></span>
+      </button>
+    `;
+    dom.contextMenu.querySelectorAll<HTMLButtonElement>("[data-disk-act]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const act = btn.dataset.diskAct;
+        closeContextMenu();
+        if (act === "open") {
+          showToast(`${t("正在打开")} · ${diskName}`);
+          await deskApi.openPath(diskPath);
+        } else if (act === "reveal") {
+          await deskApi.revealPath(diskPath);
+        } else if (act === "copy") {
+          await deskApi.copyRawPath(diskPath);
+          showToast(t("已复制完整路径"));
+        }
+      });
+    });
+    positionContextMenu(clientX, clientY, anchor);
+    return;
+  }
+
   const pinned = folder ? folder.pinned : Boolean(item?.pinned);
   const name = folder ? folder.name : item!.name;
 
@@ -954,6 +1004,9 @@ function renderStageHeader() {
         <button class="seg-btn${state.settingsTab === "appearance" ? " is-active" : ""}" data-tab="appearance" role="tab">
           ${kubaiIcon("sliders", 14)}<span>${t("外观与桌面")}</span>
         </button>
+        <button class="seg-btn${state.settingsTab === "drives" ? " is-active" : ""}" data-tab="drives" role="tab">
+          ${kubaiIcon("layers", 14)}<span>${t("磁盘索引")}</span>
+        </button>
         <button class="seg-btn${state.settingsTab === "updates" ? " is-active" : ""}" data-tab="updates" role="tab">
           ${kubaiIcon("globe", 14)}<span>${t("语言与更新")}</span>
         </button>
@@ -963,7 +1016,7 @@ function renderStageHeader() {
     const seg = document.getElementById("settingsSeg")!;
     seg.querySelectorAll<HTMLButtonElement>(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const tab = btn.dataset.tab as "general" | "appearance" | "updates";
+        const tab = btn.dataset.tab as "general" | "appearance" | "drives" | "updates";
         if (state.settingsTab === tab) return;
         stopHotkeyRecording();
         state.settingsTab = tab;
@@ -978,18 +1031,32 @@ function renderStageHeader() {
   }
 
   if (state.activeView === "all") {
+    const hasDrives = state.drives.some((d) => d.enabled);
+    if (!hasDrives && state.category === "disk") {
+      state.category = "all";
+    }
+    const visibleCats = hasDrives
+      ? [...CATEGORIES, { id: "disk", label: t("全盘") }]
+      : [...CATEGORIES];
+    const placeholder =
+      state.category === "disk"
+        ? t("搜索已开启磁盘（如 D: / C:）中的文件...")
+        : t("搜索桌面应用、文件夹或拼音...");
+
     dom.stageHeader.innerHTML = `
       <div class="search-box">
         ${kubaiIcon("search", 16)}
-        <input id="searchInput" class="search-input" type="text" placeholder="${t("搜索桌面应用、文件夹或拼音...")}" value="${escapeAttr(state.query)}" autocomplete="off" spellcheck="false" />
+        <input id="searchInput" class="search-input" type="text" placeholder="${placeholder}" value="${escapeAttr(state.query)}" autocomplete="off" spellcheck="false" />
         <button id="searchClear" class="search-clear${state.query ? " visible" : ""}" aria-label="${t("清除")}">${kubaiIcon("x", 12)}</button>
       </div>
       <div id="segControl" class="seg-control" role="tablist">
         <div id="segThumb" class="seg-thumb" aria-hidden="true"></div>
-        ${CATEGORIES.map(
-          (c) =>
-            `<button class="seg-btn${state.category === c.id ? " is-active" : ""}" data-cat="${c.id}" role="tab">${c.label}</button>`
-        ).join("")}
+        ${visibleCats
+          .map(
+            (c) =>
+              `<button class="seg-btn${state.category === c.id ? " is-active" : ""}" data-cat="${c.id}" role="tab">${c.label}</button>`
+          )
+          .join("")}
       </div>
     `;
 
@@ -1001,8 +1068,15 @@ function renderStageHeader() {
         state.category = nextCat;
         state.page = 0;
         state.selectedIdx = 0;
+        const sInput = document.getElementById("searchInput") as HTMLInputElement | null;
+        if (sInput) {
+          sInput.placeholder =
+            nextCat === "disk"
+              ? t("搜索已开启磁盘（如 D: / C:）中的文件...")
+              : t("搜索桌面应用、文件夹或拼音...");
+        }
         updateSegThumb(segControl, "segThumb", `[data-cat="${nextCat}"]`);
-        void runBackendSearch({ useFlip: true });
+        void runBackendSearch({ useFlip: nextCat !== "disk" });
       });
     });
     requestAnimationFrame(() =>
@@ -1042,21 +1116,44 @@ function renderStageHeader() {
   const input = document.getElementById("searchInput") as HTMLInputElement | null;
   const clearBtn = document.getElementById("searchClear") as HTMLButtonElement | null;
   if (input && clearBtn) {
-    input.addEventListener("input", () => {
+    const triggerSearch = (immediate: boolean) => {
       state.query = input.value;
       state.page = 0;
       state.selectedIdx = 0;
       clearBtn.classList.toggle("visible", !!state.query);
-      void runBackendSearch({ useFlip: true });
+      if (searchDebounceTimer !== null) {
+        window.clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = null;
+      }
+      if (immediate || !state.query) {
+        void runBackendSearch({ useFlip: false });
+      } else {
+        searchDebounceTimer = window.setTimeout(() => {
+          searchDebounceTimer = null;
+          void runBackendSearch({ useFlip: false });
+        }, 36);
+      }
+    };
+
+    input.addEventListener("compositionstart", () => {
+      searchComposing = true;
+    });
+    input.addEventListener("compositionend", () => {
+      searchComposing = false;
+      triggerSearch(true);
+    });
+    input.addEventListener("input", () => {
+      if (searchComposing) {
+        clearBtn.classList.toggle("visible", !!input.value);
+        return;
+      }
+      triggerSearch(false);
     });
     clearBtn.addEventListener("click", () => {
-      state.query = "";
-      state.page = 0;
-      state.selectedIdx = 0;
+      searchComposing = false;
       input.value = "";
-      clearBtn.classList.remove("visible");
       input.focus();
-      void runBackendSearch({ useFlip: true });
+      triggerSearch(true);
     });
   }
 }
@@ -1075,8 +1172,53 @@ function updateSegThumb(container: HTMLElement, thumbId: string, activeSelector:
 // =========================================================================
 // Backend Search + Spatial 5x4 Paged Grid + Real JS FLIP
 // =========================================================================
+function driveItemToSearchResult(d: DriveSearchItem): SearchResult {
+  const shortDir = d.dir.length > 26 ? `${d.drive}:\\…\\${d.dir.split("\\").slice(-2).join("\\")}` : d.dir;
+  return {
+    id: d.id,
+    name: d.name,
+    rawName: d.name,
+    path: d.path,
+    kind: d.isDir ? "folder" : "file",
+    ext: d.ext,
+    category: "disk",
+    tilt: 0,
+    iconUrl: "",
+    badgeColor: d.badgeColor,
+    folderColor: d.isDir ? "#3B82F6" : undefined,
+    folderDark: d.isDir ? "#2563EB" : undefined,
+    folderStamp: d.isDir ? "doc" : undefined,
+    pinned: false,
+    launchCount: 0,
+    lastLaunched: 0,
+    modTime: 0,
+    size: 0,
+    isPublic: false,
+    isNew: false,
+    parentFolder: shortDir,
+    parentColor: d.badgeColor,
+    useNativeIcon: false,
+    score: d.score,
+    highlightFrom: d.highlightFrom,
+    highlightTo: d.highlightTo,
+  };
+}
+
 async function runBackendSearch(opts: { useFlip?: boolean; stagger?: boolean; slideDir?: -1 | 0 | 1 } = {}) {
   const seq = ++searchSeq;
+  if (state.activeView === "all" && state.category === "disk") {
+    const res = await deskApi.searchDrives(state.query, 100);
+    if (seq !== searchSeq) return;
+    state.diskTotal = res.total ?? 0;
+    state.diskDurationMs = res.durationMs ?? 0;
+    state.results = (res.items ?? []).map(driveItemToSearchResult);
+    const pages = totalGridPages();
+    if (state.page >= pages) state.page = Math.max(0, pages - 1);
+    renderGrid({ ...opts, useFlip: false });
+    renderFooter();
+    return;
+  }
+
   const res = await deskApi.search(state.activeView, state.category, state.query);
   if (seq !== searchSeq) return;
   state.results = res.items ?? [];
@@ -1306,6 +1448,13 @@ function renderHighlightedName(item: SearchResult): string {
   return escapeHtml(name);
 }
 
+function updateGridSelectionClass() {
+  const cards = dom.magnetGrid.querySelectorAll<HTMLElement>(".magnet-card");
+  cards.forEach((card, idx) => {
+    card.classList.toggle("is-selected", idx === state.selectedIdx && Boolean(state.query));
+  });
+}
+
 function renderGrid({
   useFlip = false,
   stagger = false,
@@ -1317,13 +1466,6 @@ function renderGrid({
 } = {}) {
   const grid = dom.magnetGrid;
 
-  const firstRects = new Map<string, DOMRect>();
-  if (useFlip && slideDir === 0) {
-    grid.querySelectorAll<HTMLElement>(".magnet-card").forEach((el) => {
-      if (el.dataset.id) firstRects.set(el.dataset.id, el.getBoundingClientRect());
-    });
-  }
-
   const pageSize = currentPageSize();
   const start = state.page * pageSize;
   const pageItems = state.results.slice(start, start + pageSize);
@@ -1331,22 +1473,70 @@ function renderGrid({
     state.selectedIdx = Math.max(0, pageItems.length - 1);
   }
 
-  grid.innerHTML = "";
-
   if (pageItems.length === 0) {
-    const hint = state.query
-      ? t("没有找到匹配的桌面磁贴，试试输入拼音首字母（如 wx / fs / bgw / vsc）")
-      : t("当前分类下暂无桌面项目");
-    grid.innerHTML = `<div class="empty-state">${kubaiIcon("sparkles", 24)}<span>${hint}</span></div>`;
+    renderedPageItems.clear();
+    let hint: string;
+    if (state.activeView === "all" && state.category === "disk") {
+      if (!state.query) {
+        const readySummary = state.drives
+          .filter((d) => d.enabled)
+          .map((d) =>
+            d.state === "indexing"
+              ? `${d.root} (${t("正在建立索引…")})`
+              : `${d.root} (${formatCompactCount(d.fileCount)})`
+          )
+          .join(" · ");
+        hint = `${readySummary ? readySummary + " — " : ""}${t("输入文件名或“目录 文件名”多关键词极速检索")}`;
+      } else {
+        hint = t("未找到匹配的磁盘文件，试试缩短关键词或确认盘符已完成索引");
+      }
+    } else {
+      hint = state.query
+        ? t("没有找到匹配的桌面磁贴，试试输入拼音首字母（如 wx / fs / bgw / vsc）")
+        : t("当前分类下暂无桌面项目");
+    }
+    grid.innerHTML = `<div class="empty-state">${kubaiIcon("sparkles", 24)}<span>${escapeHtml(hint)}</span></div>`;
     return;
   }
 
+  // Snapshot existing card nodes and rects so surviving cards keep their decoded <img> with zero flicker!
+  const existingCards = new Map<string, HTMLElement>();
+  const firstRects = new Map<string, DOMRect>();
+  grid.querySelectorAll<HTMLElement>(".magnet-card").forEach((el) => {
+    const id = el.dataset.id;
+    if (!id) return;
+    existingCards.set(id, el);
+    if (useFlip && slideDir === 0) {
+      firstRects.set(id, el.getBoundingClientRect());
+    }
+  });
+
+  const iconRenderKey = `${state.settings.iconStyle}:${state.theme.resolved}`;
+  renderedPageItems.clear();
+
   const frag = document.createDocumentFragment();
   pageItems.forEach((item, idx) => {
+    renderedPageItems.set(item.id, item);
     const hasSubtag = state.activeView === "all" && Boolean(item.parentFolder);
-    const card = document.createElement("button");
-    card.className = `magnet-card${hasSubtag ? " has-subtag" : ""}${idx === state.selectedIdx && state.query ? " is-selected" : ""}`;
+    const isSelected = idx === state.selectedIdx && Boolean(state.query);
+    const cardKey = `${iconRenderKey}:${hasSubtag ? "1" : "0"}:${item.modTime}:${item.pinned ? "1" : "0"}:${item.isNew ? "1" : "0"}:${item.folderColor || ""}:${item.folderBadge || ""}`;
+
+    let card = existingCards.get(item.id);
+    if (card && card.dataset.renderKey === cardKey && !stagger) {
+      // Reuse existing DOM node & already-decoded <img> (zero reload, zero opacity blink!)
+      card.className = `magnet-card${hasSubtag ? " has-subtag" : ""}${isSelected ? " is-selected" : ""}`;
+      const nameEl = card.querySelector<HTMLElement>(".magnet-name");
+      if (nameEl) {
+        nameEl.innerHTML = renderHighlightedName(item);
+      }
+      frag.appendChild(card);
+      return;
+    }
+
+    card = document.createElement("button");
+    card.className = `magnet-card${hasSubtag ? " has-subtag" : ""}${isSelected ? " is-selected" : ""}`;
     card.dataset.id = item.id;
+    card.dataset.renderKey = cardKey;
     card.style.setProperty("--tilt", `${item.tilt}deg`);
     if (stagger) {
       card.classList.add("is-entering");
@@ -1374,17 +1564,10 @@ function renderGrid({
       </div>
     `;
 
-    card.addEventListener("click", () => activateItem(item));
-    card.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      openContextMenu(e.clientX, e.clientY, item.id, item.kind === "folder");
-    });
-
     frag.appendChild(card);
   });
 
-  grid.appendChild(frag);
+  grid.replaceChildren(frag);
 
   if (slideDir !== 0) {
     grid.animate(
@@ -1410,16 +1593,16 @@ function renderGrid({
               { transform: `translate3d(${dx}px, ${dy}px, 0)` },
               { transform: "translate3d(0, 0, 0)" },
             ],
-            { duration: 360, easing: "cubic-bezier(0.22, 1.1, 0.36, 1)" }
+            { duration: 300, easing: "cubic-bezier(0.22, 1.1, 0.36, 1)" }
           );
         }
       } else {
         el.animate(
           [
-            { opacity: 0, transform: "scale(0.86) translateY(8px)" },
+            { opacity: 0, transform: "scale(0.88) translateY(6px)" },
             { opacity: 1, transform: "scale(1) translateY(0)" },
           ],
-          { duration: 260, easing: "cubic-bezier(0.22, 1.1, 0.36, 1)" }
+          { duration: 220, easing: "cubic-bezier(0.22, 1.1, 0.36, 1)" }
         );
       }
     });
@@ -1427,6 +1610,11 @@ function renderGrid({
 }
 
 function activateItem(item: SearchResult) {
+  if (item.id.startsWith("disk:")) {
+    showToast(`${t("正在打开")} · ${item.name}`);
+    void deskApi.openPath(item.path);
+    return;
+  }
   if (item.kind === "folder") {
     // If clicking a top-level folder magnet inside grid, enter its folder view & bubble frecency!
     const topFolder = state.snapshot.folders.find((f) => f.id === item.id);
@@ -1484,12 +1672,17 @@ function renderFooter() {
     </button>
   `;
 
+  const totalText =
+    state.activeView === "all" && state.category === "disk" && state.query
+      ? `${t("共")} ${state.diskTotal} ${t("项")} · ${state.diskDurationMs.toFixed(1)}ms`
+      : `${t("共")} ${state.results.length} ${t("项")}`;
+
   const leftHint = `
     <div class="footer-left">
       <span class="kbd-chip" title="${escapeAttr(kbdTitle)}">${escapeHtml(state.settings.hotkey)} · ${scopeTag}${gameHint}</span>
       ${hideIconsBtnHtml}
       ${inboxPillHtml}
-      <span class="footer-hint footer-total">${t("共")} ${state.results.length} ${t("项")}</span>
+      <span class="footer-hint footer-total">${totalText}</span>
     </div>
   `;
 
@@ -1560,11 +1753,155 @@ function goGridPage(targetPage: number) {
 // =========================================================================
 // Zero-Scroll Settings Panel
 // =========================================================================
+function formatCompactCount(n: number): string {
+  if (n >= 10000) {
+    return `${(n / 10000).toFixed(1)}万`;
+  }
+  return String(n);
+}
+
+function renderDriveSettingsPanel() {
+  const s = state.settings;
+  const drives = state.drives;
+  const multi = drives.length > 2;
+
+  const driveCards = drives
+    .map((d) => {
+      const cap =
+        d.totalBytes > 0
+          ? `${formatBytes(d.usedBytes)} / ${formatBytes(d.totalBytes)}`
+          : d.fsType || "";
+      const volName = d.label ? `${d.label} (${d.root})` : `${t("本地磁盘")} (${d.root})`;
+      let dotCls = "";
+      let statusTxt = `${t("未开启索引")} · ${t("0 MB 占用")}`;
+      if (d.enabled) {
+        if (d.state === "indexing") {
+          dotCls = " is-indexing";
+          statusTxt =
+            d.fileCount > 0
+              ? `${t("正在建立索引…")} ${t("已扫描")} ${formatCompactCount(d.fileCount)}`
+              : t("正在建立索引…");
+        } else if (d.state === "ready") {
+          dotCls = " is-ready";
+          statusTxt = `${t("已索引")} ${formatCompactCount(d.fileCount)} · ${formatBytes(d.indexBytes)} · ${t("实时监听中")}`;
+        } else if (d.state === "error") {
+          dotCls = " is-error";
+          statusTxt = d.error || "Error";
+        }
+      }
+
+      const rebuildBtn =
+        d.enabled && d.state !== "indexing"
+          ? `<button class="preset-pill" data-drive-rebuild="${d.letter}">${t("重建")}</button>`
+          : "";
+
+      return `
+        <div class="drive-card${d.enabled ? " is-enabled" : ""}">
+          <div class="drive-badge">${escapeHtml(d.letter)}:</div>
+          <div class="drive-meta">
+            <div class="drive-title-row">
+              <span class="drive-name" title="${escapeAttr(volName)}">${escapeHtml(volName)}</span>
+              <span class="drive-cap">${escapeHtml(cap)}</span>
+            </div>
+            <div class="drive-status-line" title="${escapeAttr(statusTxt)}">
+              <span class="drive-status-dot${dotCls}"></span>
+              <span>${escapeHtml(statusTxt)}</span>
+            </div>
+          </div>
+          <div class="drive-controls">
+            ${rebuildBtn}
+            <button class="switch-btn${d.enabled ? " is-on" : ""}" data-drive-toggle="${d.letter}" role="switch" aria-checked="${d.enabled}">
+              <span class="switch-knob"></span>
+            </button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  dom.settingsStage.innerHTML = `
+    <div class="settings-grid">
+      <div class="setting-card is-stacked">
+        <div class="setting-card-row">
+          <div class="setting-info">
+            <div class="setting-icon-badge">${kubaiIcon("layers", 18)}</div>
+            <div class="setting-text">
+              <div class="setting-title">${t("过滤开发缓存与系统冗余目录")}</div>
+              <div class="setting-desc">${t("默认跳过 node_modules、.git、WinSxS 与临时缓存目录，大幅降低体积与内存")}</div>
+            </div>
+          </div>
+          <button id="skipNoiseSwitch" class="switch-btn${s.indexSkipNoise ? " is-on" : ""}" role="switch" aria-checked="${s.indexSkipNoise}">
+            <span class="switch-knob"></span>
+          </button>
+        </div>
+        <div class="setting-sub-row">
+          <div class="setting-sub-text">
+            <div class="setting-sub-title">${t("闲置自动休眠释放内存")}</div>
+            <div class="setting-sub-desc">${t("隐藏超过 45 秒自动释放界面视图内存（降至约 15MB），下次按快捷键自动拉起")}</div>
+          </div>
+          <button id="idleSuspendSwitch" class="switch-btn${s.idleSuspend ? " is-on" : ""}" role="switch" aria-checked="${s.idleSuspend}">
+            <span class="switch-knob"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="drive-list${multi ? " is-multi" : ""}">
+        ${driveCards}
+      </div>
+    </div>
+
+    <div class="settings-footer">
+      <span class="settings-version">${t("默认全部关闭；采用磁盘 mmap 映射，不搜索时几乎不占物理内存")}</span>
+    </div>
+  `;
+
+  document.getElementById("skipNoiseSwitch")?.addEventListener("click", () => {
+    const next = !state.settings.indexSkipNoise;
+    void commitSettings({ ...state.settings, indexSkipNoise: next });
+  });
+
+  document.getElementById("idleSuspendSwitch")?.addEventListener("click", () => {
+    const next = !state.settings.idleSuspend;
+    void commitSettings(
+      { ...state.settings, idleSuspend: next },
+      next ? t("已开启闲置自动休眠释放内存") : t("已关闭闲置自动休眠")
+    );
+  });
+
+  dom.settingsStage.querySelectorAll<HTMLButtonElement>("[data-drive-toggle]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const letter = btn.dataset.driveToggle!;
+      const cur = state.drives.find((d) => d.letter === letter);
+      const nextEnabled = !cur?.enabled;
+      const updated = await deskApi.setDriveEnabled(letter, nextEnabled);
+      state.drives = updated;
+      renderDriveSettingsPanel();
+      showToast(
+        nextEnabled
+          ? `${t("已开启盘符索引")} · ${letter}:\\`
+          : `${t("已关闭并清理该盘索引")} · ${letter}:\\`
+      );
+    });
+  });
+
+  dom.settingsStage.querySelectorAll<HTMLButtonElement>("[data-drive-rebuild]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const letter = btn.dataset.driveRebuild!;
+      await deskApi.rebuildDriveIndex(letter);
+      showToast(`${t("正在重建索引")} · ${letter}:\\`);
+    });
+  });
+}
+
 function renderSettingsPanel() {
   const s = state.settings;
 
   if (state.settingsTab === "updates") {
     renderUpdates(dom.settingsStage, s, state.appVersion, commitSettings, showToast);
+    return;
+  }
+  if (state.settingsTab === "drives") {
+    renderDriveSettingsPanel();
     return;
   }
   if (state.settingsTab === "general") {
@@ -2056,6 +2393,23 @@ function bindGlobalEvents() {
     }
   });
 
+  // Delegated click & contextmenu on magnet grid (zero per-card listener churn during search)
+  dom.magnetGrid.addEventListener("click", (e) => {
+    const card = (e.target as HTMLElement).closest<HTMLElement>(".magnet-card");
+    if (!card?.dataset.id) return;
+    const item = renderedPageItems.get(card.dataset.id);
+    if (item) activateItem(item);
+  });
+  dom.magnetGrid.addEventListener("contextmenu", (e) => {
+    const card = (e.target as HTMLElement).closest<HTMLElement>(".magnet-card");
+    if (!card?.dataset.id) return;
+    const item = renderedPageItems.get(card.dataset.id);
+    if (!item) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openContextMenu(e.clientX, e.clientY, item.id, item.kind === "folder");
+  });
+
   // Mouse wheel on main grid -> crisp spatial page flip (zero scrollbar!)
   dom.gridViewport.addEventListener(
     "wheel",
@@ -2145,7 +2499,7 @@ function bindGlobalEvents() {
         const pageSize = currentPageSize();
         const pageCount = Math.min(pageSize, state.results.length - state.page * pageSize);
         state.selectedIdx = (state.selectedIdx + 1) % Math.max(1, pageCount);
-        renderGrid();
+        updateGridSelectionClass();
         return;
       }
       if (e.key === "ArrowUp" && state.results.length > 0) {
@@ -2153,7 +2507,7 @@ function bindGlobalEvents() {
         const pageSize = currentPageSize();
         const pageCount = Math.min(pageSize, state.results.length - state.page * pageSize);
         state.selectedIdx = (state.selectedIdx - 1 + Math.max(1, pageCount)) % Math.max(1, pageCount);
-        renderGrid();
+        updateGridSelectionClass();
         return;
       }
       // Enter: launch top / selected match
@@ -2229,6 +2583,21 @@ async function boot() {
       renderFooter();
     }
   });
+  deskApi.onDriveIndexUpdated((drives) => {
+    const prevHad = state.drives.some((d) => d.enabled);
+    state.drives = drives ?? [];
+    const nowHas = state.drives.some((d) => d.enabled);
+    if (state.activeView === "__settings__" && state.settingsTab === "drives") {
+      renderDriveSettingsPanel();
+    } else if (state.activeView === "all") {
+      if (prevHad !== nowHas) {
+        renderStageHeader();
+      }
+      if (state.category === "disk") {
+        void runBackendSearch({ useFlip: false });
+      }
+    }
+  });
   deskApi.onDesktopUpdated((snap) => {
     state.snapshot = snap;
     renderRail(0, true);
@@ -2256,11 +2625,12 @@ async function boot() {
   try {
     const bootData = await deskApi.getBootstrap();
     state.snapshot = bootData.snapshot;
+    state.drives = bootData.drives ?? [];
     state.settings = bootData.settings;
     changeLanguage(state.settings.language);
     if (state.settings.autoCheck && deskApi.isNative()) void checkUpdate();
     state.hotkeyError = bootData.hotkeyError || "";
-    state.appVersion = bootData.appVersion || "1.1.2";
+    state.appVersion = bootData.appVersion || "1.1.3";
     applyTheme(bootData.theme);
     toggleRail(bootData.settings.railExpanded, false);
 

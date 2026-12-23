@@ -14,6 +14,7 @@ export interface BootstrapPayload {
   platform: string;
   appVersion: string;
   folderColors: ColorOption[];
+  drives: DriveStatus[];
 }
 
 /** ColorOption describes a matte folder palette option. */
@@ -52,6 +53,43 @@ export interface DesktopItem {
   parentColor?: string;
   parentId?: string;
   useNativeIcon: boolean;
+}
+
+export interface DriveSearchItem {
+  id: string;
+  name: string;
+  path: string;
+  dir: string;
+  drive: string;
+  ext: string;
+  isDir: boolean;
+  badgeColor: string;
+  score: number;
+  highlightFrom: number;
+  highlightTo: number;
+}
+
+export interface DriveSearchResponse {
+  items: DriveSearchItem[];
+  total: number;
+  query: string;
+  enabledDrives: string[];
+  durationMs: number;
+}
+
+export interface DriveStatus {
+  letter: string;
+  root: string;
+  label: string;
+  fsType: string;
+  totalBytes: number;
+  usedBytes: number;
+  enabled: boolean;
+  state: string;
+  fileCount: number;
+  indexBytes: number;
+  updatedAt: number;
+  error?: string;
 }
 
 export interface FolderEntry {
@@ -140,6 +178,9 @@ export interface Settings {
   closeOnBlur: boolean;
   includePublicDesktop: boolean;
   railExpanded: boolean;
+  idleSuspend: boolean;
+  indexedDrives: string[];
+  indexSkipNoise: boolean;
 }
 
 /** SettingsResult returns the persisted settings plus live hotkey registration status. */
@@ -179,23 +220,30 @@ export interface UpdateInfo {
 export const Desk = {
   checkUpdate: bind<[], UpdateInfo>("Desk.CheckUpdate", () => []),
   copyPath: bind<[string], void>("Desk.CopyPath", (id: string) => [id]),
+  copyRawPath: bind<[string], void>("Desk.CopyRawPath", (path: string) => [path]),
   dismissNewItems: bind<[string[]], void>("Desk.DismissNewItems", (ids: string[]) => [ids]),
   downloadUpdate: bind<[string], void>("Desk.DownloadUpdate", (version: string) => [version]),
   emptyRecycleBin: bind<[], boolean>("Desk.EmptyRecycleBin", () => []),
   getBootstrap: bind<[], BootstrapPayload>("Desk.GetBootstrap", () => []),
+  getDriveStatuses: bind<[], DriveStatus[]>("Desk.GetDriveStatuses", () => []),
   getRecycleBinInfo: bind<[], RecycleBinInfo>("Desk.GetRecycleBinInfo", () => []),
   hidePanel: bind<[], void>("Desk.HidePanel", () => []),
   installUpdate: bind<[], void>("Desk.InstallUpdate", () => []),
   launchItem: bind<[string], void>("Desk.LaunchItem", (id: string) => [id]),
   openFolderInExplorer: bind<[string], void>("Desk.OpenFolderInExplorer", (id: string) => [id]),
+  openPath: bind<[string], void>("Desk.OpenPath", (path: string) => [path]),
   openSystem: bind<[string], void>("Desk.OpenSystem", (kind: string) => [kind]),
   organizeNewItem: bind<[string, string, boolean], void>("Desk.OrganizeNewItem", (id: string, category: string, pin: boolean) => [id, category, pin]),
   quit: bind<[], void>("Desk.Quit", () => []),
+  rebuildDriveIndex: bind<[string], void>("Desk.RebuildDriveIndex", (letter: string) => [letter]),
   refresh: bind<[], Snapshot>("Desk.Refresh", () => []),
   resetPosition: bind<[], void>("Desk.ResetPosition", () => []),
   revealItem: bind<[string], void>("Desk.RevealItem", (id: string) => [id]),
+  revealPath: bind<[string], void>("Desk.RevealPath", (path: string) => [path]),
   runSystemAction: bind<[string], void>("Desk.RunSystemAction", (action: string) => [action]),
   search: bind<[string, string, string], SearchResponse>("Desk.Search", (view: string, category: string, query: string) => [view, category, query]),
+  searchDrives: bind<[string, number], DriveSearchResponse>("Desk.SearchDrives", (query: string, limit: number) => [query, limit]),
+  setDriveEnabled: bind<[string, boolean], DriveStatus[]>("Desk.SetDriveEnabled", (letter: string, enabled: boolean) => [letter, enabled]),
   setFolderStyle: bind<[string, string, string], void>("Desk.SetFolderStyle", (id: string, badge: string, color: string) => [id, badge, color]),
   setHotkeyRecording: bind<[boolean], void>("Desk.SetHotkeyRecording", (active: boolean) => [active]),
   setItemCategory: bind<[string, string], void>("Desk.SetItemCategory", (id: string, cat: string) => [id, cat]),
@@ -218,4 +266,5 @@ export const events = {
   settingsChanged: event<Settings>("settings:changed"),
   appToast: event<string>("app:toast"),
   folderEditStyle: event<string>("folder:edit-style"),
+  drivesUpdated: event<DriveStatus[]>("drives:updated"),
 } as const;

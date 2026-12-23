@@ -51,6 +51,9 @@ type Settings struct {
 	CloseOnBlur          bool        `json:"closeOnBlur"`
 	IncludePublicDesktop bool        `json:"includePublicDesktop"`
 	RailExpanded         bool        `json:"railExpanded"`
+	IdleSuspend          bool        `json:"idleSuspend"`
+	IndexedDrives        []string    `json:"indexedDrives"`
+	IndexSkipNoise       bool        `json:"indexSkipNoise"`
 }
 
 // DefaultSettings returns clean, non-invasive defaults.
@@ -68,6 +71,9 @@ func DefaultSettings() Settings {
 		CloseOnBlur:          true,
 		IncludePublicDesktop: true,
 		RailExpanded:         false,
+		IdleSuspend:          true,
+		IndexedDrives:        []string{},
+		IndexSkipNoise:       true,
 	}
 }
 
@@ -181,14 +187,41 @@ func normalizeSettings(cfg Settings) Settings {
 	default:
 		cfg.IconStyle = IconStyleMagnet
 	}
+	if cfg.IndexedDrives == nil {
+		cfg.IndexedDrives = []string{}
+	} else {
+		// Normalize drive letters to unique uppercase single letters (e.g. "C", "D")
+		seen := make(map[string]bool, len(cfg.IndexedDrives))
+		clean := make([]string, 0, len(cfg.IndexedDrives))
+		for _, raw := range cfg.IndexedDrives {
+			if len(raw) == 0 {
+				continue
+			}
+			ch := raw[0]
+			if ch >= 'a' && ch <= 'z' {
+				ch -= 'a' - 'A'
+			}
+			if ch >= 'A' && ch <= 'Z' {
+				s := string(ch)
+				if !seen[s] {
+					seen[s] = true
+					clean = append(clean, s)
+				}
+			}
+		}
+		slices.Sort(clean)
+		cfg.IndexedDrives = clean
+	}
 	return cfg
 }
 
 // Settings returns a snapshot of current user settings.
 func (s *Store) Settings() Settings {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.settings
+	cfg := s.settings
+	cfg.IndexedDrives = slices.Clone(cfg.IndexedDrives)
+	s.mu.RUnlock()
+	return cfg
 }
 
 // SaveSettings updates and atomically persists Settings.

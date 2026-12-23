@@ -3,6 +3,8 @@ import { Desk, events } from "./mygo";
 import type {
   BootstrapPayload,
   DesktopSnapshot,
+  DriveSearchResponse,
+  DriveStatus,
   SearchResponse,
   Settings,
   SettingsResult,
@@ -23,6 +25,9 @@ const FALLBACK_SETTINGS: Settings = {
   closeOnBlur: true,
   includePublicDesktop: true,
   railExpanded: false,
+  idleSuspend: true,
+  indexedDrives: [],
+  indexSkipNoise: true,
 };
 
 function createPreviewBootstrap(): BootstrapPayload {
@@ -39,8 +44,9 @@ function createPreviewBootstrap(): BootstrapPayload {
     theme: { mode: "system", resolved: dark ? "dark" : "light" },
     hotkeyActive: true,
     platform: "windows",
-    appVersion: "1.1.2",
+    appVersion: "1.1.3",
     folderColors: [],
+    drives: [],
   };
 }
 
@@ -188,6 +194,48 @@ export const deskApi = {
   async quit(): Promise<void> {
     if (!isMyGo()) return;
     return Desk.quit();
+  },
+
+  async getDriveStatuses(): Promise<DriveStatus[]> {
+    if (!isMyGo()) return [];
+    return (await Desk.getDriveStatuses()) as unknown as DriveStatus[];
+  },
+
+  async setDriveEnabled(letter: string, enabled: boolean): Promise<DriveStatus[]> {
+    if (!isMyGo()) return [];
+    return (await Desk.setDriveEnabled(letter, enabled)) as unknown as DriveStatus[];
+  },
+
+  async rebuildDriveIndex(letter: string): Promise<void> {
+    if (!isMyGo()) return;
+    return Desk.rebuildDriveIndex(letter);
+  },
+
+  async searchDrives(query: string, limit = 100): Promise<DriveSearchResponse> {
+    if (!isMyGo()) {
+      return { items: [], total: 0, query, enabledDrives: [], durationMs: 0 };
+    }
+    return (await Desk.searchDrives(query, limit)) as unknown as DriveSearchResponse;
+  },
+
+  async openPath(path: string): Promise<void> {
+    if (!isMyGo()) return;
+    return Desk.openPath(path);
+  },
+
+  async revealPath(path: string): Promise<void> {
+    if (!isMyGo()) return;
+    return Desk.revealPath(path);
+  },
+
+  async copyRawPath(path: string): Promise<void> {
+    if (!isMyGo()) return;
+    return Desk.copyRawPath(path);
+  },
+
+  onDriveIndexUpdated(fn: (drives: DriveStatus[]) => void): () => void {
+    if (!isMyGo()) return () => {};
+    return events.drivesUpdated.on((d) => fn(d as unknown as DriveStatus[]));
   },
 
   onDesktopUpdated(fn: (snap: DesktopSnapshot) => void): () => void {

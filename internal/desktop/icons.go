@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha1"
 	"encoding/hex"
@@ -14,12 +15,36 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
 )
+
+type bakeBuffers struct {
+	distSq []float64
+	dist   []float64
+	f      []float64
+	d      []float64
+	v      []int
+	z      []float64
+}
+
+var bakeBufPool = sync.Pool{
+	New: func() any {
+		const size = 256
+		return &bakeBuffers{
+			distSq: make([]float64, size*size),
+			dist:   make([]float64, size*size),
+			f:      make([]float64, size),
+			d:      make([]float64, size),
+			v:      make([]int, size),
+			z:      make([]float64, size+1),
+		}
+	},
+}
 
 // IconService extracts native OS icons, pre-bakes DeskMagnet's 3D die-cut fridge-magnet
 // sticker (white dilated contour + 3D rubber bevel + soft drop shadow) ONCE in Go,
@@ -130,8 +155,11 @@ func (s *IconService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := s.getIcon(path, ver, style, theme)
+	data, err := s.getIcon(r.Context(), path, ver, style, theme)
 	if err != nil || len(data) == 0 {
+		if r.Context().Err() != nil {
+			return
+		}
 		http.NotFound(w, r)
 		return
 	}
@@ -144,7 +172,7 @@ func (s *IconService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-func (s *IconService) getIcon(path, ver, style, theme string) ([]byte, error) {
+func (s *IconService) getIcon(ctx context.Context, path, ver, style, theme string) ([]byte, error) {
 	cacheKey := iconCacheKey(path, ver, style, theme)
 
 	// 1. Hot RAM cache (0.001ms)
@@ -155,12 +183,20 @@ func (s *IconService) getIcon(path, ver, style, theme string) ([]byte, error) {
 	}
 	s.mu.RUnlock()
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	// 2. Singleflight dedup
 	s.flightMu.Lock()
 	if call, ok := s.inFlight[cacheKey]; ok {
 		s.flightMu.Unlock()
-		<-call.done
-		return call.data, call.err
+		select {
+		case <-call.done:
+			return call.data, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	call := &iconCall{done: make(chan struct{})}
 	s.inFlight[cacheKey] = call
@@ -181,10 +217,14 @@ func (s *IconService) getIcon(path, ver, style, theme string) ([]byte, error) {
 		return data, nil
 	}
 
-	// 4. Extract raw native icon (96px crisp HiDPI) with throttled concurrency
+	// 4. Extract raw native icon (256px crisp HiDPI) with cancellable semaphore wait
 	rawKey := iconCacheKey(path, ver, "native", "light")
-	rawPNG, err := s.getRawNativePNG(rawKey, path)
+	rawPNG, err := s.getRawNativePNG(ctx, rawKey, path)
 	if err != nil || len(rawPNG) == 0 {
+		call.err = err
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		call.err = err
 		return nil, err
 	}
@@ -207,7 +247,7 @@ func (s *IconService) getIcon(path, ver, style, theme string) ([]byte, error) {
 	return out, nil
 }
 
-func (s *IconService) getRawNativePNG(rawKey, path string) ([]byte, error) {
+func (s *IconService) getRawNativePNG(ctx context.Context, rawKey, path string) ([]byte, error) {
 	s.mu.RLock()
 	if data, ok := s.mem[rawKey]; ok {
 		s.mu.RUnlock()
@@ -221,7 +261,11 @@ func (s *IconService) getRawNativePNG(rawKey, path string) ([]byte, error) {
 		return data, nil
 	}
 
-	s.extractSem <- struct{}{}
+	select {
+	case s.extractSem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	data, err := mygo.Shell.FileIcon(path, 256)
 	if err != nil || len(data) == 0 {
 		if ext := filepath.Ext(path); ext != "" {
@@ -242,7 +286,9 @@ func (s *IconService) getRawNativePNG(rawKey, path string) ([]byte, error) {
 	return data, nil
 }
 
-// Prewarm gently warms up icons in the background after initial render without starving UI frames.
+// Prewarm gently warms up icons in the background so searching top-level apps hits RAM cache instantly.
+// Prewarm ensures missing icons are extracted & baked to disk without bloating RAM.
+// Icons already cached on disk are skipped in <0.01ms (served straight from OS page cache).
 func (s *IconService) Prewarm(items []DesktopItem, style, theme string, limit int) {
 	if style != "native" {
 		style = "magnet"
@@ -250,24 +296,51 @@ func (s *IconService) Prewarm(items []DesktopItem, style, theme string, limit in
 	if theme != "dark" {
 		theme = "light"
 	}
-	n := min(len(items), limit)
+	n := len(items)
+	if limit > 0 && limit < n {
+		n = limit
+	}
+	ctx := context.Background()
+	bakedAny := false
 	for i := range n {
 		it := items[i]
 		if !it.UseNativeIcon {
 			continue
 		}
-		_, _ = s.getIcon(it.Path, strconv.FormatInt(it.ModTime, 10), style, theme)
-		// Tiny yield between icons keeps Windows main thread 100% fluid during open animation
-		time.Sleep(4 * time.Millisecond)
+		ver := strconv.FormatInt(it.ModTime, 10)
+		cacheKey := iconCacheKey(it.Path, ver, style, theme)
+		diskPath := filepath.Join(s.cacheDir, cacheKey+".png")
+		if info, err := os.Stat(diskPath); err == nil && info.Size() > 0 {
+			continue
+		}
+		bakedAny = true
+		_, _ = s.getIcon(ctx, it.Path, ver, style, theme)
+		if i < 20 {
+			time.Sleep(4 * time.Millisecond)
+		} else {
+			time.Sleep(18 * time.Millisecond)
+		}
 	}
+	if bakedAny {
+		s.ClearMemCache()
+		debug.FreeOSMemory()
+		TrimProcessMemory()
+	}
+}
+
+// ClearMemCache drops RAM-cached icon bytes (disk cache remains instant via OS page cache).
+func (s *IconService) ClearMemCache() {
+	s.mu.Lock()
+	clear(s.mem)
+	s.mu.Unlock()
 }
 
 func (s *IconService) storeMem(key string, data []byte) {
 	s.mu.Lock()
-	if len(s.mem) >= 384 {
+	if len(s.mem) >= 24 {
 		for k := range s.mem {
 			delete(s.mem, k)
-			if len(s.mem) < 300 {
+			if len(s.mem) < 16 {
 				break
 			}
 		}
@@ -327,8 +400,12 @@ func BakeMagnetStickerPNG(rawPNG []byte, darkTheme bool) ([]byte, error) {
 	bilinearBlit(iconLayer, src, offX, offY, dw, dh)
 
 	// 2. Compute exact squared Euclidean distance from opaque icon silhouette (alpha >= 28)
+	// Reuse pooled 256x256 buffers to avoid 1MB+ heap churn per icon bake.
+	bufs := bakeBufPool.Get().(*bakeBuffers)
+	defer bakeBufPool.Put(bufs)
+
 	const inf = 1e9
-	distSq := make([]float64, canvasSize*canvasSize)
+	distSq := bufs.distSq
 	for y := range canvasSize {
 		rowOff := y * canvasSize
 		for x := range canvasSize {
@@ -340,10 +417,10 @@ func BakeMagnetStickerPNG(rawPNG []byte, darkTheme bool) ([]byte, error) {
 			}
 		}
 	}
-	edt2D(distSq, canvasSize, canvasSize)
+	edt2DPooled(distSq, canvasSize, canvasSize, bufs)
 
 	// Precompute exact distance (sqrt) for sticker + shadow masks
-	dist := make([]float64, canvasSize*canvasSize)
+	dist := bufs.dist
 	for i, d2 := range distSq {
 		dist[i] = math.Sqrt(d2)
 	}
@@ -610,13 +687,13 @@ func bilinearBlit(dst *image.NRGBA, src image.Image, offX, offY, dw, dh int) {
 	}
 }
 
-// edt2D computes the exact 2D squared Euclidean Distance Transform in O(W*H) time
-// using Felzenszwalb & Huttenlocher's lower-envelope parabola algorithm.
-func edt2D(grid []float64, w, h int) {
-	f := make([]float64, max(w, h))
-	d := make([]float64, max(w, h))
-	v := make([]int, max(w, h))
-	z := make([]float64, max(w, h)+1)
+// edt2DPooled computes the exact 2D squared Euclidean Distance Transform in O(W*H) time
+// reusing pooled scratch slices (zero heap allocation per icon).
+func edt2DPooled(grid []float64, w, h int, bufs *bakeBuffers) {
+	f := bufs.f
+	d := bufs.d
+	v := bufs.v
+	z := bufs.z
 
 	// Pass 1: columns
 	for x := range w {

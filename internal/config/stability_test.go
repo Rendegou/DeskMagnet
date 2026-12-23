@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 )
@@ -22,7 +23,7 @@ func TestRecoverSettingsAndNullMeta(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if store.Settings() != DefaultSettings() {
+		if !reflect.DeepEqual(store.Settings(), DefaultSettings()) {
 			t.Fatalf("defaults not restored: %+v", store.Settings())
 		}
 		if err := store.RecordLaunch("a"); err != nil {
@@ -98,10 +99,10 @@ func TestFailedSettingsWritePreservesPreviousFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reopened.Settings() != old {
+	if !reflect.DeepEqual(reopened.Settings(), old) {
 		t.Fatal("failed write corrupted last saved settings")
 	}
-	if store.Settings() != old {
+	if !reflect.DeepEqual(store.Settings(), old) {
 		t.Log("known limitation: memory and persisted settings diverge after write failure")
 	}
 }

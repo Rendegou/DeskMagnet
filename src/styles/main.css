@@ -1956,6 +1956,126 @@ body.is-open .island-shell {
   background: var(--danger-bg);
 }
 
+/* 磁盘索引设置卡片（按盘符主动开启 · 零滚动条） */
+.drive-list {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: var(--u8);
+}
+
+.drive-list.is-multi {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.drive-card {
+  background: var(--surface-elevated);
+  border: var(--r2) solid var(--input-border);
+  border-radius: var(--u18);
+  padding: var(--u12) var(--u14);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--u12);
+  min-width: 0;
+  transition: border-color 0.2s ease, background-color 0.24s ease;
+}
+
+.drive-card.is-enabled {
+  border-color: var(--select-ring);
+}
+
+.drive-badge {
+  width: var(--u36);
+  height: var(--u36);
+  border-radius: var(--u12);
+  background: var(--rail-bg);
+  color: var(--text-primary);
+  font-size: var(--u14);
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.drive-card.is-enabled .drive-badge {
+  background: var(--accent-solid);
+  color: var(--accent-fg);
+}
+
+.drive-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--u2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.drive-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--u6);
+  min-width: 0;
+}
+
+.drive-name {
+  font-size: var(--r2-9);
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drive-cap {
+  font-size: var(--r2-8);
+  color: var(--text-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.drive-status-line {
+  font-size: var(--r2-8);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--u6);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.drive-status-dot {
+  width: var(--u6);
+  height: var(--u6);
+  border-radius: var(--pill);
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.drive-status-dot.is-ready {
+  background: #10B981;
+}
+
+.drive-status-dot.is-indexing {
+  background: #3B82F6;
+  animation: pcPulse 1s ease-in-out infinite;
+}
+
+.drive-status-dot.is-error {
+  background: #EF6461;
+}
+
+.drive-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--u8);
+  flex-shrink: 0;
+}
+
 /* =========================================================================
    5.5 特色 3D 搪瓷冰箱贴色盘 + 哑光右键菜单 + 贴纸自定义弹层
    ========================================================================= */

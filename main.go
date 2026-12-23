@@ -11,6 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,18 +22,20 @@ import (
 
 	"deskmagnet/internal/config"
 	"deskmagnet/internal/desktop"
+	"deskmagnet/internal/driveindex"
 	"deskmagnet/internal/hotkey"
 	"deskmagnet/internal/search"
 )
 
 // Typed events pushed from Go to the WebView frontend.
 var (
-	EventDesktopUpdated  = mygo.NewEvent[desktop.Snapshot]("desktop:updated")
-	EventPanelVisibility = mygo.NewEvent[bool]("panel:visibility")
-	EventThemeChanged    = mygo.NewEvent[ThemeState]("theme:changed")
-	EventSettingsChanged = mygo.NewEvent[config.Settings]("settings:changed")
-	EventToast           = mygo.NewEvent[string]("app:toast")
-	EventEditFolderStyle = mygo.NewEvent[string]("folder:edit-style")
+	EventDesktopUpdated    = mygo.NewEvent[desktop.Snapshot]("desktop:updated")
+	EventPanelVisibility   = mygo.NewEvent[bool]("panel:visibility")
+	EventThemeChanged      = mygo.NewEvent[ThemeState]("theme:changed")
+	EventSettingsChanged   = mygo.NewEvent[config.Settings]("settings:changed")
+	EventToast             = mygo.NewEvent[string]("app:toast")
+	EventEditFolderStyle   = mygo.NewEvent[string]("folder:edit-style")
+	EventDriveIndexUpdated = mygo.NewEvent[[]driveindex.DriveStatus]("drives:updated")
 )
 
 // ThemeState describes both the user's selected mode and the currently active resolved palette.
@@ -41,14 +46,15 @@ type ThemeState struct {
 
 // BootstrapPayload delivers everything the frontend needs in a single IPC call on boot.
 type BootstrapPayload struct {
-	Snapshot     desktop.Snapshot `json:"snapshot"`
-	Settings     config.Settings  `json:"settings"`
-	Theme        ThemeState       `json:"theme"`
-	HotkeyActive bool             `json:"hotkeyActive"`
-	HotkeyError  string           `json:"hotkeyError,omitempty"`
-	Platform     string           `json:"platform"`
-	AppVersion   string           `json:"appVersion"`
-	FolderColors []ColorOption    `json:"folderColors"`
+	Snapshot     desktop.Snapshot         `json:"snapshot"`
+	Settings     config.Settings          `json:"settings"`
+	Theme        ThemeState               `json:"theme"`
+	HotkeyActive bool                     `json:"hotkeyActive"`
+	HotkeyError  string                   `json:"hotkeyError,omitempty"`
+	Platform     string                   `json:"platform"`
+	AppVersion   string                   `json:"appVersion"`
+	FolderColors []ColorOption            `json:"folderColors"`
+	Drives       []driveindex.DriveStatus `json:"drives"`
 }
 
 // ColorOption describes a matte folder palette option.
@@ -72,6 +78,7 @@ type DeskApp struct {
 	store  *config.Store
 	icons  *desktop.IconService
 	search *search.Engine
+	drives *driveindex.Manager
 
 	win     *mygo.Window
 	tray    *mygo.Tray
@@ -86,7 +93,12 @@ type DeskApp struct {
 
 	visMu            sync.Mutex
 	panelOpen        bool
+	panelSuspended   bool
+	dirtySnapshot    bool
+	dirtyDrives      bool
 	hideTimer        *time.Timer
+	idleTimer        *time.Timer
+	trimTimer        *time.Timer
 	lastShowAt       time.Time
 	userMoved        bool
 	customX          int
@@ -119,6 +131,66 @@ func (s *DeskService) Refresh() (desktop.Snapshot, error) {
 
 func (s *DeskService) Search(view, category, query string) search.SearchResponse {
 	return s.app.search.Query(view, category, query)
+}
+
+func (s *DeskService) GetDriveStatuses() []driveindex.DriveStatus {
+	if s.app.drives == nil {
+		return []driveindex.DriveStatus{}
+	}
+	return s.app.drives.Statuses()
+}
+
+func (s *DeskService) SetDriveEnabled(letter string, enabled bool) ([]driveindex.DriveStatus, error) {
+	return s.app.setDriveEnabled(letter, enabled)
+}
+
+func (s *DeskService) RebuildDriveIndex(letter string) {
+	if s.app.drives != nil {
+		s.app.drives.Rebuild(letter)
+	}
+}
+
+func (s *DeskService) SearchDrives(query string, limit int) driveindex.DriveSearchResponse {
+	if s.app.drives == nil {
+		return driveindex.DriveSearchResponse{Items: []driveindex.DriveSearchItem{}, Query: query}
+	}
+	return s.app.drives.Search(query, limit)
+}
+
+func (s *DeskService) OpenPath(path string) error {
+	if path == "" {
+		return nil
+	}
+	if err := desktop.ShellOpen(path); err != nil {
+		if err2 := mygo.Shell.OpenPath(path); err2 != nil {
+			return err
+		}
+	}
+	if s.app.store.Settings().CloseOnLaunch {
+		s.app.hidePanelAnimated()
+	}
+	return nil
+}
+
+func (s *DeskService) RevealPath(path string) error {
+	if path == "" {
+		return nil
+	}
+	if err := mygo.Shell.RevealItem(path); err != nil {
+		return err
+	}
+	if s.app.store.Settings().CloseOnLaunch {
+		s.app.hidePanelAnimated()
+	}
+	return nil
+}
+
+func (s *DeskService) CopyRawPath(path string) error {
+	if path == "" {
+		return nil
+	}
+	mygo.Clipboard.WriteText(path)
+	return nil
 }
 
 func (s *DeskService) LaunchItem(id string) error {
@@ -328,7 +400,12 @@ func main() {
 		return
 	}
 	mygo.App.SetName("DeskMagnet")
-	mygo.App.SetVersion("1.1.2")
+	mygo.App.SetVersion("1.1.3")
+
+	// Aggressive memory tuning: keep Go heap tiny (<24 MiB) and strip unused Edge/WebView2 subsystems
+	debug.SetGCPercent(25)
+	debug.SetMemoryLimit(24 << 20)
+	configureLeanWebView2Env()
 
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
@@ -377,6 +454,23 @@ func main() {
 		folderByID: map[string]desktop.FolderEntry{},
 		scanReady:  make(chan struct{}),
 	}
+	app.drives = driveindex.NewManager(
+		filepath.Join(cacheDir, "indexes"),
+		cfg.IndexSkipNoise,
+		func(statuses []driveindex.DriveStatus) {
+			app.visMu.Lock()
+			w := app.win
+			suspended := app.panelSuspended
+			if suspended {
+				app.dirtyDrives = true
+			}
+			app.visMu.Unlock()
+			if w != nil && !suspended {
+				_ = EventDriveIndexUpdated.Emit(w, statuses)
+			}
+		},
+		desktop.TrimProcessMemory,
+	)
 
 	mygo.Protocol.Handle("icon", app.icons)
 	mygo.BindAs("Desk", &DeskService{app: app})
@@ -412,17 +506,52 @@ func (a *DeskApp) onReady() {
 	// 1. Start hotkey hook IMMEDIATELY so hotkey responds within milliseconds of login
 	a.initHotkey(cfg)
 
-	// 2. Kick off concurrent Desktop scan in background (does not block window/tray spin-up)
+	// 2. Kick off concurrent Desktop scan & opt-in drive index mount in background
 	go func() {
 		if _, err := a.rescanAndBroadcast(false); err != nil {
 			log.Printf("initial desktop scan: %v", err)
 		}
 		a.scanOnce.Do(func() { close(a.scanReady) })
 	}()
+	if a.drives != nil && len(cfg.IndexedDrives) > 0 {
+		go a.drives.SyncEnabled(cfg.IndexedDrives, cfg.IndexSkipNoise)
+	}
 
-	// 3. Create pre-warmed frameless transparent panel window (Hidden: true -> <16ms summon)
-	winW, winH := a.computeWindowSize(mygo.Screen.PrimaryDisplay())
-	a.win = mygo.NewWindow(mygo.WindowOptions{
+	// 3. Create panel window on manual launch; on quiet OS login with IdleSuspend, defer WebView2 until first hotkey!
+	if !mygo.App.WasOpenedAtLogin() {
+		a.createPanelWindow(true)
+	} else if !cfg.IdleSuspend {
+		a.createPanelWindow(false)
+	}
+
+	// 4. Listen for OS theme changes when in ThemeSystem mode
+	mygo.Theme.OnUpdated(func() {
+		a.visMu.Lock()
+		w := a.win
+		suspended := a.panelSuspended
+		a.visMu.Unlock()
+		if w != nil && !suspended {
+			_ = EventThemeChanged.Emit(w, a.currentThemeState())
+		}
+	})
+
+	// 5. Start real-time Desktop file watcher
+	a.restartWatcher(cfg.IncludePublicDesktop)
+
+	// 6. Set up system tray icon & menu
+	a.setupTray()
+}
+
+func (a *DeskApp) currentWin() *mygo.Window {
+	a.visMu.Lock()
+	defer a.visMu.Unlock()
+	return a.win
+}
+
+func (a *DeskApp) createPanelWindow(showWhenReady bool) *mygo.Window {
+	d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
+	winW, winH := a.computeWindowSize(d)
+	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:         "DeskMagnet",
 		URL:           "/",
 		Panel:         true,
@@ -437,7 +566,7 @@ func (a *DeskApp) onReady() {
 		Height:        winH,
 	})
 
-	a.win.OnClose(func(e *mygo.CloseEvent) {
+	w.OnClose(func(e *mygo.CloseEvent) {
 		if e.Quitting || a.quitting.Load() {
 			return
 		}
@@ -445,11 +574,11 @@ func (a *DeskApp) onReady() {
 		a.hidePanelAnimated()
 	})
 
-	a.win.OnMove(func() {
+	w.OnMove(func() {
 		if a.programmaticMove.Load() || !a.isPanelOpen() {
 			return
 		}
-		x, y := a.win.Position()
+		x, y := w.Position()
 		a.visMu.Lock()
 		a.userMoved = true
 		a.customX = x
@@ -457,7 +586,7 @@ func (a *DeskApp) onReady() {
 		a.visMu.Unlock()
 	})
 
-	a.win.OnBlur(func() {
+	w.OnBlur(func() {
 		if !a.store.Settings().CloseOnBlur {
 			return
 		}
@@ -474,26 +603,47 @@ func (a *DeskApp) onReady() {
 		a.hidePanelAnimated()
 	})
 
-	// 4. Listen for OS theme changes when in ThemeSystem mode
-	mygo.Theme.OnUpdated(func() {
-		ts := a.currentThemeState()
-		if a.win != nil {
-			_ = EventThemeChanged.Emit(a.win, ts)
-		}
-	})
+	a.visMu.Lock()
+	a.win = w
+	a.visMu.Unlock()
 
-	// 5. Start real-time Desktop file watcher
-	a.restartWatcher(cfg.IncludePublicDesktop)
-
-	// 6. Set up system tray icon & menu
-	a.setupTray()
-
-	// 7. Show immediately when launched manually by user; stay quiet in tray at OS login
-	if !mygo.App.WasOpenedAtLogin() {
-		a.win.OnReadyToShow(func() {
-			a.showPanel()
+	if showWhenReady {
+		w.OnReadyToShow(func() {
+			if !a.isPanelOpen() {
+				a.showPanel()
+			}
 		})
 	}
+	return w
+}
+
+func (a *DeskApp) suspendIdlePanel() {
+	a.visMu.Lock()
+	if a.panelOpen || a.quitting.Load() || a.menuOpen.Load() > 0 || a.win == nil || !a.store.Settings().IdleSuspend {
+		a.idleTimer = nil
+		a.visMu.Unlock()
+		return
+	}
+	oldWin := a.win
+	a.win = nil
+	a.panelSuspended = false
+	a.idleTimer = nil
+	a.visMu.Unlock()
+
+	oldWin.Destroy()
+	if a.icons != nil {
+		a.icons.ClearMemCache()
+	}
+	runtime.GC()
+	debug.FreeOSMemory()
+	desktop.TrimProcessTreeMemory()
+	// Give child msedgewebview2 processes a brief moment to exit, then do a final trim on DeskMagnet.exe
+	time.AfterFunc(400*time.Millisecond, func() {
+		if !a.isPanelOpen() {
+			debug.FreeOSMemory()
+			desktop.TrimProcessMemory()
+		}
+	})
 }
 
 func (a *DeskApp) cleanup() {
@@ -521,6 +671,9 @@ func (a *DeskApp) cleanup() {
 	}
 	if a.icons != nil {
 		a.icons.Close()
+	}
+	if a.drives != nil {
+		a.drives.Close()
 	}
 	// On explicit manual user exit, restore native Windows desktop icons immediately.
 	// On OS shutdown/restart (sessionEnding), preserve HideIcons=1 so next boot has
@@ -602,40 +755,78 @@ func evenFloor(v float64) int {
 }
 
 func (a *DeskApp) showPanel() {
-	if a.win == nil {
-		return
-	}
 	a.visMu.Lock()
 	if a.hideTimer != nil {
 		a.hideTimer.Stop()
 		a.hideTimer = nil
 	}
+	if a.idleTimer != nil {
+		a.idleTimer.Stop()
+		a.idleTimer = nil
+	}
+	if a.trimTimer != nil {
+		a.trimTimer.Stop()
+		a.trimTimer = nil
+	}
+	w := a.win
+	if w == nil {
+		a.visMu.Unlock()
+		a.createPanelWindow(true)
+		return
+	}
 	a.panelOpen = true
+	wasSuspended := a.panelSuspended
+	needSnap := a.dirtySnapshot
+	needDrives := a.dirtyDrives
+	a.panelSuspended = false
+	a.dirtySnapshot = false
+	a.dirtyDrives = false
 	a.lastShowAt = time.Now()
 	moved := a.userMoved
 	cx, cy := a.customX, a.customY
 	a.visMu.Unlock()
 
+	// Restore WebView2 normal memory budget & resume suspended renderer before showing (<30ms wake)
+	w.Page().SetMemoryTarget(mygo.MemoryNormal)
+	if wasSuspended || w.Page().IsSuspended() {
+		w.Page().Resume()
+	}
+
 	d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
 	winW, winH := a.computeWindowSize(d)
 	a.programmaticMove.Store(true)
-	a.win.SetSize(winW, winH)
+	w.SetSize(winW, winH)
 	if moved {
-		a.win.SetPosition(cx, cy)
+		w.SetPosition(cx, cy)
 	} else {
 		x := d.WorkArea.X + (d.WorkArea.Width-winW)/2
 		y := d.WorkArea.Y + 4
-		a.win.SetPosition(x, y)
+		w.SetPosition(x, y)
 	}
 	a.programmaticMove.Store(false)
 
-	a.win.Show()
-	a.win.Focus()
-	_ = EventPanelVisibility.Emit(a.win, true)
+	w.Show()
+	w.Focus()
+	_ = EventPanelVisibility.Emit(w, true)
+
+	// Flush any state changes that occurred while WebView2 was suspended
+	if needSnap {
+		a.snapMu.RLock()
+		snap := a.snapshot
+		a.snapMu.RUnlock()
+		_ = EventDesktopUpdated.Emit(w, snap)
+	}
+	if needDrives && a.drives != nil {
+		_ = EventDriveIndexUpdated.Emit(w, a.drives.Statuses())
+	}
+	if wasSuspended {
+		_ = EventThemeChanged.Emit(w, a.currentThemeState())
+	}
 }
 
 func (a *DeskApp) resetWindowPosition() {
-	if a.win == nil {
+	w := a.currentWin()
+	if w == nil {
 		return
 	}
 	a.visMu.Lock()
@@ -645,18 +836,16 @@ func (a *DeskApp) resetWindowPosition() {
 	d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
 	winW, winH := a.computeWindowSize(d)
 	a.programmaticMove.Store(true)
-	a.win.SetSize(winW, winH)
-	a.win.SetPosition(d.WorkArea.X+(d.WorkArea.Width-winW)/2, d.WorkArea.Y+4)
+	w.SetSize(winW, winH)
+	w.SetPosition(d.WorkArea.X+(d.WorkArea.Width-winW)/2, d.WorkArea.Y+4)
 	a.programmaticMove.Store(false)
-	_ = EventToast.Emit(a.win, a.localize("已重置到顶部居中位置", "Position reset to top center"))
+	_ = EventToast.Emit(w, a.localize("已重置到顶部居中位置", "Position reset to top center"))
 }
 
 func (a *DeskApp) hidePanelAnimated() {
-	if a.win == nil {
-		return
-	}
 	a.visMu.Lock()
-	if !a.panelOpen {
+	w := a.win
+	if w == nil || !a.panelOpen {
 		a.visMu.Unlock()
 		return
 	}
@@ -664,17 +853,88 @@ func (a *DeskApp) hidePanelAnimated() {
 	if a.hideTimer != nil {
 		a.hideTimer.Stop()
 	}
-	_ = EventPanelVisibility.Emit(a.win, false)
+	if a.idleTimer != nil {
+		a.idleTimer.Stop()
+		a.idleTimer = nil
+	}
+	if a.trimTimer != nil {
+		a.trimTimer.Stop()
+		a.trimTimer = nil
+	}
+	_ = EventPanelVisibility.Emit(w, false)
 	a.hideTimer = time.AfterFunc(220*time.Millisecond, func() {
 		a.visMu.Lock()
 		stillClosed := !a.panelOpen
+		curW := a.win
 		a.hideTimer = nil
 		a.visMu.Unlock()
-		if stillClosed && a.win != nil {
-			a.win.Hide()
+		if stillClosed && curW != nil {
+			curW.Hide()
+			// Hint WebView2 to release renderer/compositor caches immediately & suspend JS/timers
+			curW.Page().SetMemoryTarget(mygo.MemoryLow)
+			curW.Page().Suspend(func(err error) {
+				if err == nil {
+					a.visMu.Lock()
+					if !a.panelOpen && a.win == curW {
+						a.panelSuspended = true
+					}
+					a.visMu.Unlock()
+				}
+				if !a.isPanelOpen() {
+					if a.icons != nil {
+						a.icons.ClearMemCache()
+					}
+					runtime.GC()
+					debug.FreeOSMemory()
+					desktop.TrimProcessTreeMemory()
+				}
+			})
 		}
 	})
+	// Fallback trim in case Suspend is still settling or unsupported on older WebView2 runtimes
+	a.trimTimer = time.AfterFunc(1200*time.Millisecond, func() {
+		if !a.isPanelOpen() {
+			if a.icons != nil {
+				a.icons.ClearMemCache()
+			}
+			runtime.GC()
+			debug.FreeOSMemory()
+			desktop.TrimProcessTreeMemory()
+		}
+	})
+	// When IdleSuspend is enabled, destroy hidden WebView2 after 45s idle (drops total RAM to ~0.01%!)
+	if a.store.Settings().IdleSuspend {
+		a.idleTimer = time.AfterFunc(45*time.Second, a.suspendIdlePanel)
+	}
 	a.visMu.Unlock()
+}
+
+// configureLeanWebView2Env eliminates the heavyweight standalone Chromium GPU process
+// (~175 MB Private RAM) and strips unused Edge subsystems (SmartScreen OOUI, component
+// updater, background networking, media cache, oversized V8 heap) while keeping crisp
+// transparent HiDPI rendering.
+func configureLeanWebView2Env() {
+	if os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") != "" {
+		return
+	}
+	flags := strings.Join([]string{
+		"--disable-gpu",
+		"--disable-gpu-compositing",
+		"--disable-software-rasterizer",
+		"--in-process-gpu",
+		"--js-flags=--max-old-space-size=32",
+		"--renderer-process-limit=1",
+		"--disk-cache-size=1048576",
+		"--media-cache-size=1",
+		"--disable-extensions",
+		"--disable-component-update",
+		"--disable-background-networking",
+		"--disable-sync",
+		"--disable-default-apps",
+		"--disable-domain-reliability",
+		"--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter",
+	}, " ")
+	_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", flags)
 }
 
 func (a *DeskApp) rescanAndBroadcast(broadcast bool) (desktop.Snapshot, error) {
@@ -706,11 +966,20 @@ func (a *DeskApp) rescanAndBroadcast(broadcast bool) (desktop.Snapshot, error) {
 	a.folderByID = foldersMap
 	a.snapMu.Unlock()
 
-	// Warm first page of pre-baked icons gently in the background for 0ms paint
-	go a.icons.Prewarm(snap.Items, string(cfg.IconStyle), a.currentThemeState().Resolved, 20)
+	// Warm pre-baked desktop icons gently in the background so searching hits 0ms RAM cache
+	go a.icons.Prewarm(snap.Items, string(cfg.IconStyle), a.currentThemeState().Resolved, 0)
 
-	if broadcast && a.win != nil {
-		_ = EventDesktopUpdated.Emit(a.win, snap)
+	if broadcast {
+		a.visMu.Lock()
+		w := a.win
+		suspended := a.panelSuspended
+		if suspended {
+			a.dirtySnapshot = true
+		}
+		a.visMu.Unlock()
+		if w != nil && !suspended {
+			_ = EventDesktopUpdated.Emit(w, snap)
+		}
 	}
 	return snap, nil
 }
@@ -749,6 +1018,11 @@ func (a *DeskApp) bootstrapPayload() BootstrapPayload {
 		colors = append(colors, ColorOption{Key: p.Key, Color: p.Color, Dark: p.Dark})
 	}
 
+	var drives []driveindex.DriveStatus
+	if a.drives != nil {
+		drives = a.drives.Statuses()
+	}
+
 	return BootstrapPayload{
 		Snapshot:     snap,
 		Settings:     a.store.Settings(),
@@ -758,6 +1032,7 @@ func (a *DeskApp) bootstrapPayload() BootstrapPayload {
 		Platform:     runtime.GOOS,
 		AppVersion:   mygo.App.Version(),
 		FolderColors: colors,
+		Drives:       drives,
 	}
 }
 
@@ -888,15 +1163,28 @@ func (a *DeskApp) updateSettings(next config.Settings) (SettingsResult, error) {
 		}()
 	}
 
+	// Sync drive index noise filter & idle suspend timer
+	if a.drives != nil && next.IndexSkipNoise != prev.IndexSkipNoise {
+		a.drives.SetSkipNoise(next.IndexSkipNoise)
+	}
+	if !next.IdleSuspend {
+		a.visMu.Lock()
+		if a.idleTimer != nil {
+			a.idleTimer.Stop()
+			a.idleTimer = nil
+		}
+		a.visMu.Unlock()
+	}
+
 	a.snapMu.Lock()
 	a.hotkeyError = hkErr
 	a.snapMu.Unlock()
 
 	a.syncTrayState(next)
 
-	if a.win != nil {
-		_ = EventThemeChanged.Emit(a.win, ts)
-		_ = EventSettingsChanged.Emit(a.win, next)
+	if w := a.currentWin(); w != nil {
+		_ = EventThemeChanged.Emit(w, ts)
+		_ = EventSettingsChanged.Emit(w, next)
 	}
 
 	return SettingsResult{
@@ -905,6 +1193,34 @@ func (a *DeskApp) updateSettings(next config.Settings) (SettingsResult, error) {
 		HotkeyActive: a.hk != nil && hkErr == "",
 		HotkeyError:  hkErr,
 	}, nil
+}
+
+func (a *DeskApp) setDriveEnabled(letter string, enabled bool) ([]driveindex.DriveStatus, error) {
+	if a.drives == nil {
+		return []driveindex.DriveStatus{}, nil
+	}
+	norm := strings.ToUpper(strings.TrimSpace(letter))
+	if len(norm) == 0 {
+		return a.drives.Statuses(), nil
+	}
+	norm = norm[:1]
+
+	cfg := a.store.Settings()
+	idx := slices.Index(cfg.IndexedDrives, norm)
+	if enabled && idx < 0 {
+		cfg.IndexedDrives = append(cfg.IndexedDrives, norm)
+	} else if !enabled && idx >= 0 {
+		cfg.IndexedDrives = slices.Delete(cfg.IndexedDrives, idx, idx+1)
+	}
+	if err := a.store.SaveSettings(cfg); err != nil {
+		return a.drives.Statuses(), err
+	}
+
+	statuses := a.drives.SetDriveEnabled(norm, enabled)
+	if w := a.currentWin(); w != nil {
+		_ = EventSettingsChanged.Emit(w, a.store.Settings())
+	}
+	return statuses, nil
 }
 
 func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool) {

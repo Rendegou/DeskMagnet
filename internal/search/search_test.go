@@ -131,4 +131,17 @@ func TestSearchBilingualAliasesAndLowNoiseShortQueries(t *testing.T) {
 			t.Fatalf("query 'is' produced cross-syllable false positive: %s (%s)", it.ID, it.Name)
 		}
 	}
+
+	// 4. Worst-case 1-char repeated syllables must not exponentially backtrack
+	syls := make([]string, 32)
+	for i := range syls {
+		syls[i] = "a"
+	}
+	start := time.Now()
+	if matched, _ := matchSyllables(syls, "aaaaaaaaaaaaaaaaaaaaaz"); matched {
+		t.Fatalf("unexpected match on non-matching tail")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Millisecond {
+		t.Fatalf("matchSyllables backtracked too slowly: %v", elapsed)
+	}
 }

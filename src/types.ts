@@ -17,6 +17,46 @@ export interface Settings {
   closeOnBlur: boolean;
   includePublicDesktop: boolean;
   railExpanded: boolean;
+  idleSuspend: boolean;
+  indexedDrives: string[];
+  indexSkipNoise: boolean;
+}
+
+export interface DriveStatus {
+  letter: string;
+  root: string;
+  label: string;
+  fsType: string;
+  totalBytes: number;
+  usedBytes: number;
+  enabled: boolean;
+  state: "off" | "indexing" | "ready" | "error";
+  fileCount: number;
+  indexBytes: number;
+  updatedAt: number;
+  error?: string;
+}
+
+export interface DriveSearchItem {
+  id: string;
+  name: string;
+  path: string;
+  dir: string;
+  drive: string;
+  ext: string;
+  isDir: boolean;
+  badgeColor: string;
+  score: number;
+  highlightFrom: number;
+  highlightTo: number;
+}
+
+export interface DriveSearchResponse {
+  items: DriveSearchItem[];
+  total: number;
+  query: string;
+  enabledDrives: string[];
+  durationMs: number;
 }
 
 export interface ThemeState {
@@ -111,6 +151,7 @@ export interface BootstrapPayload {
   platform: string;
   appVersion: string;
   folderColors: ColorOption[];
+  drives: DriveStatus[];
 }
 
 export interface SettingsResult {

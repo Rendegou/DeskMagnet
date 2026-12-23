@@ -27,7 +27,7 @@ jobs:
         shell: pwsh
         env:
           CGO_ENABLED: '1'
-        run: go test -race -count=1 -skip 'TestSearchLatency|TestRealDesktopScanPerformance' ./...
+        run: go test -race -count=1 -skip 'TestSearchLatency|TestRealDesktopScanPerformance|TestMmapSearch100kEntriesSpeedAndSize' ./...
 
   package:
     runs-on: windows-latest

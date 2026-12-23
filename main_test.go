@@ -3,6 +3,7 @@
 package main
 
 import (
+	"reflect"
 	"testing"
 
 	"deskmagnet/internal/config"
@@ -40,7 +41,7 @@ func TestStaleItemActionsAndRailPersistence(t *testing.T) {
 	}
 	cfg := store.Settings()
 	cfg.Hotkey = "Ctrl+A+B"
-	if _, err := svc.UpdateSettings(cfg); err == nil || store.Settings() != config.DefaultSettings() {
+	if _, err := svc.UpdateSettings(cfg); err == nil || !reflect.DeepEqual(store.Settings(), config.DefaultSettings()) {
 		t.Fatal("invalid hotkey accepted")
 	}
 	for _, expanded := range []bool{true, true, false, true} {
