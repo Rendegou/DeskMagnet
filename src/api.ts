@@ -45,7 +45,7 @@ function createPreviewBootstrap(): BootstrapPayload {
     theme: { mode: "system", resolved: dark ? "dark" : "light" },
     hotkeyActive: true,
     platform: "windows",
-    appVersion: "1.1.3",
+    appVersion: "1.1.4",
     folderColors: [],
     drives: previewDriveStatuses(),
   };

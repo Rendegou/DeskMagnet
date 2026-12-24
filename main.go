@@ -400,7 +400,7 @@ func main() {
 		return
 	}
 	mygo.App.SetName("DeskMagnet")
-	mygo.App.SetVersion("1.1.3")
+	mygo.App.SetVersion("1.1.4")
 
 	// Aggressive memory tuning: keep Go heap tiny (<24 MiB) and strip unused Edge/WebView2 subsystems
 	debug.SetGCPercent(25)

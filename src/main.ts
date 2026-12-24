@@ -267,7 +267,7 @@ const state: AppState = {
   },
   theme: { mode: "system", resolved: "light" },
   hotkeyError: "",
-  appVersion: "1.1.3",
+  appVersion: "1.1.4",
 };
 
 const dom = {
@@ -3574,7 +3574,7 @@ async function boot() {
     changeLanguage(state.settings.language);
     if (state.settings.autoCheck && deskApi.isNative()) void checkUpdate();
     state.hotkeyError = bootData.hotkeyError || "";
-    state.appVersion = bootData.appVersion || "1.1.3";
+    state.appVersion = bootData.appVersion || "1.1.4";
     applyTheme(bootData.theme);
     toggleRail(bootData.settings.railExpanded, false);
 
