@@ -1,0 +1,1523 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>DeskMagnet · 添加标签动画提案</title>
+<style>
+  :root {
+    --bg: #0E1013;
+    --bg-glow: rgba(96, 165, 250, 0.07);
+    --panel: #16191E;
+    --panel-hover: #1A1E24;
+    --popover: #1D2229;
+    --stage: #111418;
+    --track: #0D0F12;
+    --elev: #272C35;
+    --surface: rgba(255, 255, 255, 0.045);
+    --line: rgba(255, 255, 255, 0.08);
+    --line-strong: rgba(255, 255, 255, 0.15);
+    --text: #F2F4F7;
+    --muted: #8F98A8;
+    --faint: #5F6978;
+    --shadow-card: 0 24px 60px rgba(0, 0, 0, 0.38);
+    --shadow-pop: 0 22px 46px rgba(0, 0, 0, 0.46), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    --pill-shadow: 0 2px 10px rgba(0, 0, 0, 0.26), inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+    --font: "Inter", "PingFang SC", "Segoe UI Variable", "Microsoft YaHei UI", system-ui, sans-serif;
+  }
+
+  html[data-theme="light"] {
+    --bg: #E9ECEF;
+    --bg-glow: rgba(59, 130, 246, 0.06);
+    --panel: #F6F7F9;
+    --panel-hover: #FFFFFF;
+    --popover: #FFFFFF;
+    --stage: #EDF0F4;
+    --track: #E4E8ED;
+    --elev: #FFFFFF;
+    --surface: rgba(29, 33, 41, 0.045);
+    --line: rgba(29, 33, 41, 0.08);
+    --line-strong: rgba(29, 33, 41, 0.16);
+    --text: #1D2129;
+    --muted: #6B7280;
+    --faint: #9CA3AF;
+    --shadow-card: 0 20px 50px rgba(18, 22, 30, 0.1);
+    --shadow-pop: 0 22px 46px rgba(18, 22, 30, 0.16), 0 0 0 1px rgba(18, 22, 30, 0.04);
+    --pill-shadow: 0 2px 10px rgba(18, 22, 30, 0.09), inset 0 0 0 1px rgba(255, 255, 255, 0.9);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { min-height: 100%; }
+
+  body {
+    font-family: var(--font);
+    color: var(--text);
+    background:
+      radial-gradient(1100px 560px at 18% -8%, var(--bg-glow), transparent 62%),
+      radial-gradient(900px 520px at 92% -14%, rgba(167, 139, 250, 0.05), transparent 60%),
+      var(--bg);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    padding: 34px clamp(18px, 3vw, 44px) 44px;
+    transition: background-color 0.3s ease, color 0.3s ease;
+  }
+
+  button { font: inherit; color: inherit; background: none; border: none; outline: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  input { font: inherit; }
+
+  .page-head {
+    max-width: 1240px;
+    margin: 0 auto 26px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 24px;
+    flex-wrap: wrap;
+  }
+
+  .eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: var(--faint); margin-bottom: 10px; }
+  h1 { font-size: clamp(24px, 3vw, 34px); line-height: 1.15; letter-spacing: -0.025em; font-weight: 700; }
+  .lede { margin-top: 10px; max-width: 660px; font-size: 13.5px; line-height: 1.65; color: var(--muted); }
+  .lede kbd {
+    font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+    font-size: 11.5px; padding: 2px 6px; border-radius: 6px;
+    background: var(--surface); border: 1px solid var(--line); color: var(--text);
+  }
+
+  .theme-toggle {
+    height: 36px; padding: 0 14px; border-radius: 999px;
+    background: var(--panel); border: 1px solid var(--line); color: var(--muted);
+    font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 8px;
+    box-shadow: var(--shadow-card);
+    transition: color 0.2s ease, border-color 0.2s ease, transform 0.24s cubic-bezier(0.22, 1.2, 0.36, 1);
+  }
+  .theme-toggle:hover { color: var(--text); border-color: var(--line-strong); transform: translateY(-1px); }
+  .theme-toggle svg { width: 14px; height: 14px; }
+
+  .demo-grid { max-width: 1240px; margin: 0 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  @media (max-width: 880px) { .demo-grid { grid-template-columns: minmax(0, 1fr); } }
+
+  .demo-card {
+    --accent: #60A5FA;
+    position: relative; border-radius: 24px; background: var(--panel);
+    border: 1px solid var(--line); box-shadow: var(--shadow-card);
+    padding: 18px 18px 14px; display: flex; flex-direction: column; gap: 14px; min-width: 0;
+    transition: background-color 0.24s ease, border-color 0.24s ease;
+  }
+  .demo-card:hover { background: var(--panel-hover); border-color: var(--line-strong); }
+  .demo-card[data-add-demo="morph"] { --accent: #60A5FA; }
+  .demo-card[data-add-demo="fly"] { --accent: #A78BFA; }
+  .demo-card[data-add-demo="drawer"] { --accent: #FBBF24; }
+  .demo-card[data-add-demo="instant"] { --accent: #34D399; }
+
+  .demo-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 2px 4px 0; }
+  .demo-title-wrap { display: flex; gap: 12px; min-width: 0; }
+  .demo-index {
+    flex: none; width: 34px; height: 34px; border-radius: 12px;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 13%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
+  }
+  .demo-title { font-size: 14.5px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.35; }
+  .demo-desc { margin-top: 3px; font-size: 12px; line-height: 1.55; color: var(--muted); max-width: 440px; }
+
+  .reset-btn {
+    flex: none; height: 28px; padding: 0 11px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 600; color: var(--muted);
+    background: var(--surface); border: 1px solid var(--line);
+    transition: color 0.18s ease, border-color 0.18s ease, transform 0.22s cubic-bezier(0.22, 1.2, 0.36, 1);
+  }
+  .reset-btn:hover { color: var(--text); border-color: var(--line-strong); transform: translateY(-1px); }
+  .reset-btn:active { transform: scale(0.95); }
+
+  .demo-stage {
+    position: relative; border-radius: 18px; background: var(--stage);
+    border: 1px solid var(--line); padding: 18px 16px 14px; overflow: hidden;
+    display: flex; flex-direction: column; min-height: 332px;
+  }
+  .demo-stage::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: radial-gradient(420px 180px at 18% 0%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 72%);
+  }
+
+  .mini-bar { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; padding: 0 4px; }
+  .mini-search {
+    flex: 0 1 220px; height: 34px; border-radius: 999px; background: var(--track);
+    border: 1px solid var(--line); display: flex; align-items: center; gap: 8px;
+    padding: 0 12px; font-size: 11.5px; color: var(--faint); white-space: nowrap; overflow: hidden;
+  }
+  .mini-search svg { width: 13px; height: 13px; flex: none; }
+  .mini-seg { display: inline-flex; padding: 3px; border-radius: 999px; background: var(--track); border: 1px solid var(--line); font-size: 11px; color: var(--muted); flex: none; }
+  .mini-seg span { height: 24px; padding: 0 10px; display: inline-flex; align-items: center; border-radius: 999px; }
+  .mini-seg .on { background: var(--elev); color: var(--text); font-weight: 600; box-shadow: var(--pill-shadow); }
+
+  .tag-zone { position: relative; flex: 1; min-height: 232px; }
+
+  .tag-track {
+    position: relative; display: flex; align-items: center; gap: 5px;
+    min-height: 44px; padding: 4px 2px; border-radius: 999px;
+    user-select: none; -webkit-user-select: none; min-width: 0;
+  }
+
+  .tag {
+    position: relative; flex: none; height: 32px; padding: 0 12px; border-radius: 999px;
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12.5px; font-weight: 500; color: var(--muted); white-space: nowrap;
+    background: transparent; will-change: transform;
+  }
+  .tag:hover { color: var(--text); background: var(--surface); }
+  .tag.is-active { background: var(--elev); color: var(--text); font-weight: 600; box-shadow: var(--pill-shadow); }
+  .tag.is-all { cursor: pointer; }
+  .tag-dot {
+    width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--c);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 18%, transparent);
+  }
+
+  .tag-add {
+    flex: none; width: 24px; height: 24px; margin-left: 2px; border-radius: 999px;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--surface); color: var(--faint); font-size: 15px; line-height: 1;
+    transition: color 0.18s ease, background-color 0.18s ease, transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease;
+  }
+  .tag-add:hover { color: var(--text); background: var(--surface); transform: rotate(90deg) scale(1.06); }
+  .tag-add[hidden] { display: none; }
+  .tag-add.is-open { transform: rotate(45deg); color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 36%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .tag-add.is-open:hover { transform: rotate(45deg) scale(1.08); }
+  .tag-add.is-check { background: var(--accent); color: #101316; font-size: 13px; font-weight: 800; }
+  .tag-add.is-check:hover { transform: translateY(-1px) scale(1.06); }
+  .tag-add svg { width: 13px; height: 13px; }
+
+  .add-overlay { position: absolute; left: 0; right: 0; top: 48px; pointer-events: none; }
+  .add-overlay > * { pointer-events: auto; }
+
+  /* ---------- Shared composer bits ---------- */
+
+  .creator-card, .drawer-panel {
+    background: var(--popover); border: 1px solid var(--line-strong);
+    border-radius: 18px; box-shadow: var(--shadow-pop);
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+    transform-origin: top center;
+  }
+  .creator-head { display: flex; align-items: center; justify-content: space-between; }
+  .creator-kicker { font-size: 10.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--faint); }
+  .creator-close {
+    height: 22px; padding: 0 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+    color: var(--faint); background: var(--surface); border: 1px solid var(--line);
+  }
+  .creator-close:hover { color: var(--text); }
+
+  .creator-main, .composer-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+  .chip-preview {
+    flex: none; height: 28px; max-width: 116px; padding: 0 10px; border-radius: 999px;
+    display: inline-flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap;
+    font-size: 12px; font-weight: 600; color: var(--text);
+    background: color-mix(in srgb, var(--c) 14%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 42%, transparent);
+    transform-origin: center;
+  }
+
+  .composer-input {
+    flex: 1; min-width: 0; height: 30px; padding: 0 11px; border-radius: 999px;
+    background: var(--track); border: 1px solid var(--line);
+    color: var(--text); font-size: 12.5px; outline: none;
+    transition: border-color 0.18s ease, background-color 0.18s ease;
+  }
+  .composer-input::placeholder { color: var(--faint); }
+  .composer-input:focus { border-color: var(--line-strong); background: color-mix(in srgb, var(--track) 72%, transparent); }
+
+  .composer-submit {
+    flex: none; height: 28px; padding: 0 12px; border-radius: 999px;
+    background: var(--text); color: var(--bg); font-size: 11.5px; font-weight: 700;
+    transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.18s ease;
+  }
+  .composer-submit:hover { transform: translateY(-1px); }
+  .composer-submit:active { transform: scale(0.94); }
+
+  .palette-row { display: flex; align-items: center; justify-content: space-between; gap: 5px; padding: 2px 2px 1px; }
+  .enamel-chip {
+    width: 20px; height: 20px; border-radius: 50%; flex: none;
+    background: var(--chip-bg); border: 2px solid rgba(255, 255, 255, 0.72);
+    box-shadow: 0 2px 0 var(--chip-dark), 0 3px 7px rgba(0, 0, 0, 0.26);
+    transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease;
+  }
+  .enamel-chip:hover { transform: translateY(-2px) scale(1.14); }
+  .enamel-chip.is-active {
+    transform: scale(1.16);
+    box-shadow: 0 2px 0 var(--chip-dark), 0 0 0 2px var(--popover), 0 0 0 3.5px var(--text);
+  }
+
+  /* ---------- 01 Morph ---------- */
+
+  .morph-pill {
+    flex: none; height: 28px; width: 26px; padding: 0; border-radius: 999px; overflow: hidden;
+    display: inline-flex; align-items: center; gap: 0;
+    background: var(--elev);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.26), inset 0 0 0 1px rgba(96, 165, 250, 0.38), 0 0 18px rgba(96, 165, 250, 0.12);
+    transition: width 0.34s cubic-bezier(0.22, 1.12, 0.36, 1), padding 0.34s cubic-bezier(0.22, 1.12, 0.36, 1), gap 0.34s cubic-bezier(0.22, 1.12, 0.36, 1);
+    will-change: width;
+  }
+  .morph-pill.is-open { width: 150px; padding: 0 9px; gap: 6px; }
+  .morph-pill > * { opacity: 0; transition: opacity 0.14s ease; flex: none; }
+  .morph-pill.is-open > * { opacity: 1; transition: opacity 0.2s ease 0.1s; }
+  .morph-dot {
+    width: 9px; height: 9px; padding: 0; border-radius: 50%; background: var(--c);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 22%, transparent);
+    cursor: pointer; transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .morph-dot:hover { transform: scale(1.25); }
+  .morph-input {
+    flex: 1 1 auto !important; min-width: 0; width: 100%; height: 26px; padding: 0;
+    background: transparent; border: none; outline: none; color: var(--text);
+    font-size: 12.5px; font-weight: 500;
+  }
+  .morph-input::placeholder { color: var(--faint); }
+  .morph-enter { color: var(--faint); font-size: 11px; margin-left: auto; }
+
+  .tag.is-morphing { background: var(--elev); color: var(--text); font-weight: 600; box-shadow: var(--pill-shadow); }
+
+  /* ---------- 03 Drawer ---------- */
+
+  .drawer-dot {
+    flex: none; width: 12px; height: 12px; padding: 0; border-radius: 50%; background: var(--c);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 22%, transparent);
+    transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .drawer-dot:hover { transform: scale(1.24); }
+
+  /* ---------- 04 Instant rename ---------- */
+
+  .tag.is-editing {
+    background: var(--elev); color: var(--text); font-weight: 600;
+    box-shadow: var(--pill-shadow), 0 0 0 1px color-mix(in srgb, var(--c) 42%, transparent), 0 0 20px color-mix(in srgb, var(--c) 14%, transparent);
+    padding-right: 8px; cursor: text; overflow: hidden;
+  }
+  .tag-input {
+    width: 86px; height: 24px; padding: 0; background: transparent; border: none; outline: none;
+    border-bottom: 1px dashed var(--line-strong); color: var(--text);
+    font-size: 12.5px; font-weight: 600; letter-spacing: inherit;
+  }
+  .tag-input::selection { background: color-mix(in srgb, var(--c) 34%, transparent); }
+
+  /* ---------- Flying chip / sparks / ripple ---------- */
+
+  .fly-chip {
+    position: fixed; left: 0; top: 0; z-index: 9999; pointer-events: none;
+    height: 28px; padding: 0 11px; border-radius: 999px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    background: var(--elev); color: var(--text); font-size: 12.5px; font-weight: 600; white-space: nowrap;
+    box-shadow:
+      0 14px 30px rgba(0, 0, 0, 0.4),
+      0 0 0 1px color-mix(in srgb, var(--c) 44%, transparent),
+      0 0 24px color-mix(in srgb, var(--c) 16%, transparent);
+    will-change: transform, opacity;
+  }
+  .spark {
+    position: fixed; z-index: 9998; width: 6px; height: 6px; border-radius: 50%;
+    pointer-events: none; will-change: transform, opacity;
+  }
+  .tag-ripple {
+    position: absolute; inset: -1px; border-radius: inherit;
+    border: 1px solid currentColor; pointer-events: none; opacity: 0;
+  }
+
+  /* ---------- Footer ---------- */
+
+  .demo-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 0 4px 2px; font-size: 11.5px; color: var(--faint); min-width: 0;
+  }
+  .order-readout {
+    color: var(--muted); font-weight: 500; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; text-align: right;
+  }
+  .order-readout b { color: var(--text); font-weight: 600; }
+
+  .page-foot {
+    max-width: 1240px; margin: 22px auto 0; font-size: 11.5px; color: var(--faint);
+    display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 0 4px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .tag, .reset-btn, .tag-add, .theme-toggle, .enamel-chip, .morph-pill, .creator-card, .drawer-panel {
+      transition: none !important;
+    }
+  }
+</style>
+</head>
+<body>
+  <header class="page-head">
+    <div>
+      <p class="eyebrow">DeskMagnet · Interaction Study</p>
+      <h1>添加标签动画 · 4 个方案</h1>
+      <p class="lede">
+        点击每个方案里的 <kbd>+</kbd> 新建标签，试试输入、换色、<kbd>Enter</kbd> 确认与 <kbd>Esc</kbd> 取消的完整手感。
+        四种方案分别走：原位变形、悬浮创建卡、下拉抽屉、即时新生原地命名。
+      </p>
+    </div>
+    <button id="themeToggle" class="theme-toggle" type="button" aria-label="切换明暗主题">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v2M12 19v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M3 12h2M19 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/><circle cx="12" cy="12" r="4"/></svg>
+      <span>浅色</span>
+    </button>
+  </header>
+
+  <main class="demo-grid">
+    <section class="demo-card" data-add-demo="morph">
+      <div class="demo-head">
+        <div class="demo-title-wrap">
+          <span class="demo-index">01</span>
+          <div>
+            <h2 class="demo-title">胶囊变形</h2>
+            <p class="demo-desc">「+」原地弹簧展开成输入胶囊，色点可点击换色；确认后胶囊直接收缩成新标签，输入框淡出、圆点与文字接棒，最后「+」轻弹回来。</p>
+          </div>
+        </div>
+        <button class="reset-btn" type="button" data-reset>重置</button>
+      </div>
+      <div class="demo-stage">
+        <div class="mini-bar">
+          <div class="mini-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <span>搜索应用、文件或拼音…</span>
+          </div>
+          <div class="mini-seg"><span class="on">应用</span><span>文件</span><span>文件夹</span></div>
+        </div>
+        <div class="tag-zone" data-zone></div>
+      </div>
+      <div class="demo-foot"><span>点击 + / Enter 确认 / Esc 取消 · 点色点换色</span><span class="order-readout" data-readout></span></div>
+    </section>
+
+    <section class="demo-card" data-add-demo="fly">
+      <div class="demo-head">
+        <div class="demo-title-wrap">
+          <span class="demo-index">02</span>
+          <div>
+            <h2 class="demo-title">浮卡飞出</h2>
+            <p class="demo-desc">「+」旋成激活态，从下方弹出带色盘的创建卡；输入时预览胶囊实时更新，确认后预览胶囊沿弧线飞入标签栏，落位时果冻回弹并洒出细碎彩点。</p>
+          </div>
+        </div>
+        <button class="reset-btn" type="button" data-reset>重置</button>
+      </div>
+      <div class="demo-stage">
+        <div class="mini-bar">
+          <div class="mini-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <span>搜索应用、文件或拼音…</span>
+          </div>
+          <div class="mini-seg"><span class="on">应用</span><span>文件</span><span>文件夹</span></div>
+        </div>
+        <div class="tag-zone" data-zone></div>
+      </div>
+      <div class="demo-foot"><span>点击 + 展开创建卡 · 点色盘换色</span><span class="order-readout" data-readout></span></div>
+    </section>
+
+    <section class="demo-card" data-add-demo="drawer">
+      <div class="demo-head">
+        <div class="demo-title-wrap">
+          <span class="demo-index">03</span>
+          <div>
+            <h2 class="demo-title">下拉抽屉</h2>
+            <p class="demo-desc">「+」点亮后从标签栏下方滑出一只轻量抽屉，包含色点、输入与冰箱贴色盘；确认后新标签像被磁铁吸上去一样弹射入栏，抽屉顺势收起。</p>
+          </div>
+        </div>
+        <button class="reset-btn" type="button" data-reset>重置</button>
+      </div>
+      <div class="demo-stage">
+        <div class="mini-bar">
+          <div class="mini-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <span>搜索应用、文件或拼音…</span>
+          </div>
+          <div class="mini-seg"><span class="on">应用</span><span>文件</span><span>文件夹</span></div>
+        </div>
+        <div class="tag-zone" data-zone></div>
+      </div>
+      <div class="demo-foot"><span>点击 + 展开抽屉 · Enter 确认</span><span class="order-readout" data-readout></span></div>
+    </section>
+
+    <section class="demo-card" data-add-demo="instant">
+      <div class="demo-head">
+        <div class="demo-title-wrap">
+          <span class="demo-index">04</span>
+          <div>
+            <h2 class="demo-title">即时新生 · 原地命名</h2>
+            <p class="demo-desc">不用先弹输入框：点「+」直接从按钮长出一枚新标签并自动全选名称，原地改名；Enter 或点变身的「✓」落定回弹，Esc 整枚缩回「+」。</p>
+          </div>
+        </div>
+        <button class="reset-btn" type="button" data-reset>重置</button>
+      </div>
+      <div class="demo-stage">
+        <div class="mini-bar">
+          <div class="mini-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <span>搜索应用、文件或拼音…</span>
+          </div>
+          <div class="mini-seg"><span class="on">应用</span><span>文件</span><span>文件夹</span></div>
+        </div>
+        <div class="tag-zone" data-zone></div>
+      </div>
+      <div class="demo-foot"><span>点击 + 立即长出标签 · Enter / ✓ 确认 · Esc 取消</span><span class="order-readout" data-readout></span></div>
+    </section>
+  </main>
+
+  <footer class="page-foot">
+    <span>提示：色彩全部来自同一套冰箱贴色盘；每个方案都支持多次添加，点「重置」回到初始 4 个标签。</span>
+    <span>DeskMagnet · matte sticker motion lab</span>
+  </footer>
+
+<script>
+(() => {
+  const PALETTE = [
+    { key: "coral", color: "#EF6461", dark: "#C84340" },
+    { key: "terracotta", color: "#E07A5F", dark: "#BA5A41" },
+    { key: "amber", color: "#F59E0B", dark: "#D97706" },
+    { key: "sage", color: "#52B788", dark: "#3B946B" },
+    { key: "emerald", color: "#10B981", dark: "#059669" },
+    { key: "sky", color: "#0EA5E9", dark: "#0284C7" },
+    { key: "blue", color: "#3B82F6", dark: "#2563EB" },
+    { key: "indigo", color: "#6366F1", dark: "#4F46E5" },
+    { key: "violet", color: "#8B5CF6", dark: "#7C3AED" },
+    { key: "rose", color: "#EC4899", dark: "#DB2777" },
+    { key: "sand", color: "#C2A878", dark: "#9E8457" },
+    { key: "slate", color: "#64748B", dark: "#475569" },
+  ];
+
+  const BASE_TAGS = [
+    { id: "dev", label: "开发", key: "blue" },
+    { id: "ai", label: "AI", key: "violet" },
+    { id: "daily", label: "日常", key: "emerald" },
+    { id: "game", label: "游戏", key: "amber" },
+  ];
+
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  let idSeq = 0;
+  let demoSeq = 0;
+  const uid = (prefix) => `${prefix}-${Date.now().toString(36)}-${++idSeq}`;
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const trimName = (s) => Array.from(String(s).trim()).slice(0, 8).join("");
+  const paletteByKey = (key) => PALETTE.find((p) => p.key === key) || PALETTE[0];
+
+  function initialTags() {
+    return BASE_TAGS.map((t) => {
+      const p = paletteByKey(t.key);
+      return { id: t.id, label: t.label, colorKey: p.key, color: p.color, dark: p.dark };
+    });
+  }
+
+  function tagObj(label, palette) {
+    return { id: uid("tag"), label, colorKey: palette.key, color: palette.color, dark: palette.dark };
+  }
+
+  function nextPalette(tags) {
+    const used = new Set(tags.map((t) => t.color.toUpperCase()));
+    return PALETTE.find((p) => !used.has(p.color.toUpperCase())) || PALETTE[tags.length % PALETTE.length];
+  }
+
+  function uniqueTagName(tags) {
+    const names = new Set(tags.map((t) => t.label));
+    if (!names.has("新标签")) return "新标签";
+    for (let i = 2; i < 99; i++) {
+      const candidate = `新标签${i}`;
+      if (!names.has(candidate)) return candidate.slice(0, 8);
+    }
+    return "新标签";
+  }
+
+  function shake(el) {
+    if (reduced) return;
+    el.animate(
+      [
+        { transform: "translateX(0)" },
+        { transform: "translateX(-4px)" },
+        { transform: "translateX(4px)" },
+        { transform: "translateX(-3px)" },
+        { transform: "translateX(2px)" },
+        { transform: "translateX(0)" },
+      ],
+      { duration: 280, easing: "cubic-bezier(0.36, 0.07, 0.19, 0.97)" }
+    );
+  }
+
+  function playLand(el, kind = "jelly") {
+    if (reduced) return;
+    if (kind === "jelly") {
+      el.animate(
+        [
+          { transform: "scale(1.16, 0.84)", offset: 0 },
+          { transform: "scale(0.94, 1.07)", offset: 0.42 },
+          { transform: "scale(1.035, 0.975)", offset: 0.7 },
+          { transform: "scale(1, 1)", offset: 1 },
+        ],
+        { duration: 480, easing: "cubic-bezier(0.22, 1.15, 0.36, 1)" }
+      );
+    } else {
+      el.animate(
+        [
+          { transform: "scale(0.9)", offset: 0 },
+          { transform: "scale(1.055)", offset: 0.58 },
+          { transform: "scale(1)", offset: 1 },
+        ],
+        { duration: 360, easing: "cubic-bezier(0.22, 1.25, 0.36, 1)" }
+      );
+    }
+  }
+
+  function ripple(el, color) {
+    if (reduced) return;
+    const r = document.createElement("span");
+    r.className = "tag-ripple";
+    r.style.color = color;
+    r.style.boxShadow = `0 0 12px ${color}`;
+    el.appendChild(r);
+    r.animate(
+      [
+        { transform: "scale(1, 1)", opacity: 0.55 },
+        { transform: "scale(1.55, 1.9)", opacity: 0 },
+      ],
+      { duration: 540, easing: "cubic-bezier(0.16, 0.8, 0.24, 1)" }
+    ).finished.finally(() => r.remove());
+  }
+
+  function sparkle(el, colors, count = 9) {
+    if (reduced) return;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    for (let i = 0; i < count; i++) {
+      const s = document.createElement("span");
+      s.className = "spark";
+      const size = 3 + Math.random() * 4;
+      s.style.width = `${size}px`;
+      s.style.height = `${size}px`;
+      s.style.left = "0";
+      s.style.top = "0";
+      s.style.background = colors[i % colors.length];
+      s.style.boxShadow = `0 0 8px ${colors[i % colors.length]}`;
+      document.body.appendChild(s);
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.7;
+      const dist = 26 + Math.random() * 26;
+      const dx = Math.cos(angle) * dist;
+      const dy = Math.sin(angle) * dist - 8;
+      s.animate(
+        [
+          { transform: `translate3d(${cx}px, ${cy}px, 0) scale(1)`, opacity: 1, offset: 0 },
+          { transform: `translate3d(${cx + dx * 0.72}px, ${cy + dy * 0.72}px, 0) scale(0.7)`, opacity: 0.9, offset: 0.6 },
+          { transform: `translate3d(${cx + dx}px, ${cy + dy}px, 0) scale(0.1)`, opacity: 0, offset: 1 },
+        ],
+        { duration: 480 + Math.random() * 200, delay: Math.random() * 50, easing: "cubic-bezier(0.16, 0.8, 0.3, 1)", fill: "forwards" }
+      ).finished.finally(() => s.remove());
+    }
+  }
+
+  function makeTagEl(tag, state, onSelect) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `tag${state.activeId === tag.id ? " is-active" : ""}`;
+    btn.dataset.id = tag.id;
+    btn.style.setProperty("--c", tag.color);
+    const dot = document.createElement("span");
+    dot.className = "tag-dot";
+    dot.style.background = tag.color;
+    const label = document.createElement("span");
+    label.className = "tag-label";
+    label.textContent = tag.label;
+    btn.append(dot, label);
+    btn.addEventListener("click", () => onSelect(btn, tag.id));
+    return btn;
+  }
+
+  function selectTag(track, state, el, id) {
+    if (state.activeId === id) return;
+    state.activeId = id;
+    track.querySelectorAll(".tag").forEach((t) => t.classList.toggle("is-active", t.dataset.id === id));
+    if (!reduced) {
+      el.animate(
+        [
+          { transform: "scale(0.93)" },
+          { transform: "scale(1.045)" },
+          { transform: "scale(1)" },
+        ],
+        { duration: 300, easing: "cubic-bezier(0.22, 1.3, 0.36, 1)" }
+      );
+    }
+  }
+
+  function makeTrackBase(zone, state, onAdd) {
+    const track = document.createElement("div");
+    track.className = "tag-track";
+    const all = document.createElement("button");
+    all.type = "button";
+    all.className = `tag is-all${state.activeId === "all" ? " is-active" : ""}`;
+    all.dataset.id = "all";
+    all.textContent = "全部";
+    all.addEventListener("click", () => selectTag(track, state, all, "all"));
+    track.appendChild(all);
+
+    const onSelect = (btn, id) => selectTag(track, state, btn, id);
+    state.tags.forEach((tag) => track.appendChild(makeTagEl(tag, state, onSelect)));
+
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "tag-add";
+    add.dataset.add = "1";
+    add.title = "新建标签";
+    add.setAttribute("aria-label", "新建标签");
+    add.innerHTML = '<span aria-hidden="true">+</span>';
+    add.addEventListener("click", () => onAdd(add));
+    track.appendChild(add);
+
+    zone.prepend(track);
+    return { track, add };
+  }
+
+  function updateReadout(readout, state) {
+    const labels = ["全部", ...state.tags.map((t) => t.label)];
+    readout.innerHTML = `标签：<b>${labels.map(esc).join(" · ")}</b>`;
+  }
+
+  function popAdd(btn) {
+    if (reduced) return;
+    btn.animate(
+      [
+        { transform: "scale(0.4) rotate(-45deg)", opacity: 0 },
+        { transform: "scale(1.14) rotate(6deg)", opacity: 1, offset: 0.64 },
+        { transform: "scale(1) rotate(0deg)", opacity: 1 },
+      ],
+      { duration: 360, easing: "cubic-bezier(0.22, 1.25, 0.36, 1)" }
+    );
+  }
+
+  function bindInputKeys(input, onConfirm, onCancel) {
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.isComposing) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        onConfirm();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        onCancel();
+      }
+    });
+  }
+
+  function paletteChipsHtml(activeKey) {
+    return PALETTE.map(
+      (p) =>
+        `<button class="enamel-chip${p.key === activeKey ? " is-active" : ""}" type="button" data-color-key="${p.key}" style="--chip-bg:${p.color};--chip-dark:${p.dark};" title="${p.key}" aria-label="${p.key}"></button>`
+    ).join("");
+  }
+
+  /* =====================================================================
+     01 · 胶囊变形
+     ===================================================================== */
+  function initMorph(card) {
+    const zone = card.querySelector("[data-zone]");
+    const readout = card.querySelector("[data-readout]");
+    const resetBtn = card.querySelector("[data-reset]");
+    let state, track, addBtn, morph = null, busy = false;
+
+    function reset() {
+      zone.innerHTML = '<div class="add-overlay" data-overlay></div>';
+      state = { tags: initialTags(), activeId: "all" };
+      morph = null;
+      busy = false;
+      const base = makeTrackBase(zone, state, (add) => openMorph(add));
+      track = base.track;
+      addBtn = base.add;
+      updateReadout(readout, state);
+    }
+
+    function openMorph(add) {
+      if (morph || busy) return;
+      let current = nextPalette(state.tags);
+      const el = document.createElement("div");
+      el.className = "morph-pill";
+      el.style.setProperty("--c", current.color);
+      el.innerHTML = `
+        <button class="morph-dot" type="button" title="点击换色" aria-label="切换标签颜色"></button>
+        <input class="morph-input" type="text" maxlength="8" placeholder="标签名称" autocomplete="off" spellcheck="false" aria-label="标签名称" />
+        <span class="morph-enter" aria-hidden="true">↵</span>
+      `;
+      const dot = el.querySelector(".morph-dot");
+      const input = el.querySelector(".morph-input");
+      dot.style.background = current.color;
+      track.insertBefore(el, add);
+      add.hidden = true;
+      morph = { el, input, add };
+      requestAnimationFrame(() => el.classList.add("is-open"));
+      window.setTimeout(() => {
+        if (morph && morph.el === el) input.focus({ preventScroll: true });
+      }, 70);
+
+      dot.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!morph || morph.el !== el) return;
+        const idx = PALETTE.findIndex((p) => p.key === current.key);
+        current = PALETTE[(idx + 1) % PALETTE.length];
+        morph.current = current;
+        el.style.setProperty("--c", current.color);
+        dot.style.background = current.color;
+        if (!reduced) {
+          dot.animate(
+            [{ transform: "scale(0.72)" }, { transform: "scale(1.28)" }, { transform: "scale(1)" }],
+            { duration: 280, easing: "cubic-bezier(0.34, 1.56, 0.64, 1)" }
+          );
+        }
+      });
+
+      morph.current = current;
+      bindInputKeys(input, () => commitMorph(), () => cancelMorph());
+    }
+
+    function commitMorph() {
+      if (!morph || busy) return;
+      const m = morph;
+      const name = trimName(m.input.value);
+      if (!name) {
+        shake(m.el);
+        m.input.focus();
+        return;
+      }
+      busy = true;
+      morph = null;
+      const fromW = m.el.getBoundingClientRect().width;
+      const tag = tagObj(name, m.current);
+      state.tags.push(tag);
+      const onSelect = (btn, id) => selectTag(track, state, btn, id);
+      const tagEl = makeTagEl(tag, { ...state, activeId: "keep" }, onSelect);
+      // keep 全部 selection untouched; new tag is not auto-active
+      track.insertBefore(tagEl, m.add);
+      m.el.remove();
+
+      const toW = tagEl.getBoundingClientRect().width;
+      tagEl.classList.add("is-morphing");
+      tagEl.style.width = `${fromW}px`;
+      tagEl.style.overflow = "hidden";
+      void tagEl.offsetWidth;
+      const finish = () => {
+        tagEl.style.width = "";
+        tagEl.style.overflow = "";
+        tagEl.classList.remove("is-morphing");
+        m.add.hidden = false;
+        popAdd(m.add);
+        playLand(tagEl, "pop");
+        ripple(tagEl, tag.color);
+        sparkle(tagEl, [tag.color, "#FFFFFF"], 7);
+        updateReadout(readout, state);
+        busy = false;
+      };
+      if (reduced) {
+        finish();
+        return;
+      }
+      tagEl
+        .animate(
+          [
+            { width: `${fromW}px`, opacity: 0.8, transform: "scale(1)", offset: 0 },
+            { width: `${toW}px`, opacity: 1, transform: "scale(1.045)", offset: 0.72 },
+            { width: `${toW}px`, opacity: 1, transform: "scale(1)", offset: 1 },
+          ],
+          { duration: 380, easing: "cubic-bezier(0.22, 1.12, 0.36, 1)" }
+        )
+        .finished.then(finish).catch(finish);
+    }
+
+    function cancelMorph() {
+      if (!morph) return;
+      const m = morph;
+      morph = null;
+      const w = m.el.getBoundingClientRect().width;
+      const finish = () => {
+        m.el.remove();
+        m.add.hidden = false;
+        popAdd(m.add);
+      };
+      if (reduced) {
+        finish();
+        return;
+      }
+      m.el.classList.remove("is-open");
+      m.el
+        .animate(
+          [
+            { width: `${w}px`, opacity: 1 },
+            { width: "26px", opacity: 0.35 },
+          ],
+          { duration: 240, easing: "cubic-bezier(0.4, 0, 0.2, 1)", fill: "forwards" }
+        )
+        .finished.then(finish).catch(finish);
+    }
+
+    resetBtn.addEventListener("click", reset);
+    reset();
+  }
+
+  /* =====================================================================
+     02 · 浮卡飞出
+     ===================================================================== */
+  function initFly(card) {
+    const zone = card.querySelector("[data-zone]");
+    const readout = card.querySelector("[data-readout]");
+    const resetBtn = card.querySelector("[data-reset]");
+    const demoId = `fly-${++demoSeq}`;
+    let state, track, addBtn, overlay, openCardEl = null, open = false, busy = false, current = null;
+
+    function reset() {
+      document.querySelectorAll(`.fly-chip[data-owner="${demoId}"]`).forEach((n) => n.remove());
+      zone.innerHTML = '<div class="add-overlay" data-overlay></div>';
+      overlay = zone.querySelector("[data-overlay]");
+      state = { tags: initialTags(), activeId: "all" };
+      openCardEl = null;
+      open = false;
+      busy = false;
+      const base = makeTrackBase(zone, state, (add) => onAddClick(add));
+      track = base.track;
+      addBtn = base.add;
+      updateReadout(readout, state);
+    }
+
+    function onAddClick(add) {
+      if (busy) return;
+      if (open) {
+        closeCard();
+      } else {
+        openCard(add);
+      }
+    }
+
+    function openCard(add) {
+      open = true;
+      current = nextPalette(state.tags);
+      add.classList.add("is-open");
+      addBtn = add;
+      const cardEl = document.createElement("div");
+      cardEl.className = "creator-card";
+      cardEl.setAttribute("role", "dialog");
+      cardEl.setAttribute("aria-label", "新建标签");
+      cardEl.innerHTML = `
+        <div class="creator-head">
+          <span class="creator-kicker">新建标签</span>
+          <button class="creator-close" type="button" data-close>Esc</button>
+        </div>
+        <div class="creator-main">
+          <span class="chip-preview" data-preview style="--c:${current.color}"><span class="tag-dot" style="background:${current.color}"></span><span data-preview-label>新标签</span></span>
+          <input class="composer-input" data-input type="text" maxlength="8" placeholder="给标签起个名字…" autocomplete="off" spellcheck="false" aria-label="标签名称" />
+          <button class="composer-submit" type="button" data-submit>添加</button>
+        </div>
+        <div class="palette-row" data-palette>${paletteChipsHtml(current.key)}</div>
+      `;
+      overlay.appendChild(cardEl);
+      openCardEl = cardEl;
+      const input = cardEl.querySelector("[data-input]");
+      const preview = cardEl.querySelector("[data-preview]");
+      const previewLabel = cardEl.querySelector("[data-preview-label]");
+
+      cardEl.querySelector("[data-close]").addEventListener("click", closeCard);
+      cardEl.querySelector("[data-submit]").addEventListener("click", commitCard);
+      bindInputKeys(input, commitCard, closeCard);
+
+      input.addEventListener("input", () => {
+        previewLabel.textContent = trimName(input.value) || "新标签";
+        if (!reduced) {
+          preview.animate(
+            [
+              { transform: "scale(0.94)" },
+              { transform: "scale(1.06)" },
+              { transform: "scale(1)" },
+            ],
+            { duration: 220, easing: "cubic-bezier(0.22, 1.3, 0.36, 1)" }
+          );
+        }
+      });
+
+      cardEl.querySelectorAll("[data-color-key]").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          current = paletteByKey(chip.dataset.colorKey);
+          cardEl.style.setProperty("--c", current.color);
+          cardEl.querySelectorAll("[data-color-key]").forEach((c) => c.classList.toggle("is-active", c === chip));
+          preview.style.setProperty("--c", current.color);
+          preview.querySelector(".tag-dot").style.background = current.color;
+          if (!reduced) {
+            preview.animate(
+              [
+                { transform: "scale(0.9) rotate(-3deg)" },
+                { transform: "scale(1.09) rotate(2deg)" },
+                { transform: "scale(1) rotate(0deg)" },
+              ],
+              { duration: 280, easing: "cubic-bezier(0.34, 1.56, 0.64, 1)" }
+            );
+          }
+        });
+      });
+
+      if (!reduced) {
+        cardEl.animate(
+          [
+            { opacity: 0, transform: "translateY(-10px) scale(0.94)" },
+            { opacity: 1, transform: "translateY(0) scale(1.015)", offset: 0.72 },
+            { opacity: 1, transform: "translateY(0) scale(1)" },
+          ],
+          { duration: 380, easing: "cubic-bezier(0.22, 1.15, 0.36, 1)" }
+        );
+      }
+      window.setTimeout(() => {
+        if (openCardEl === cardEl) input.focus({ preventScroll: true });
+      }, 70);
+    }
+
+    function closeCard() {
+      if (!open) return;
+      open = false;
+      const cardEl = openCardEl;
+      openCardEl = null;
+      addBtn?.classList.remove("is-open");
+      if (!cardEl) return;
+      const finish = () => cardEl.remove();
+      if (reduced) {
+        finish();
+        return;
+      }
+      cardEl
+        .animate(
+          [
+            { opacity: 1, transform: "translateY(0) scale(1)" },
+            { opacity: 0, transform: "translateY(-8px) scale(0.94)" },
+          ],
+          { duration: 200, easing: "cubic-bezier(0.4, 0, 0.2, 1)", fill: "forwards" }
+        )
+        .finished.then(finish).catch(finish);
+    }
+
+    function commitCard() {
+      if (!open || busy) return;
+      const cardEl = openCardEl;
+      if (!cardEl) return;
+      const input = cardEl.querySelector("[data-input]");
+      const name = trimName(input.value);
+      if (!name) {
+        shake(cardEl);
+        input.focus();
+        return;
+      }
+      busy = true;
+      open = false;
+      const preview = cardEl.querySelector("[data-preview]");
+      const startRect = preview.getBoundingClientRect();
+      const tag = tagObj(name, current);
+
+      state.tags.push(tag);
+      updateReadout(readout, state);
+      onSelectEnsure(tag);
+      const tagEl = makeTagEl(tag, state, (btn, id) => selectTag(track, state, btn, id));
+      tagEl.style.opacity = "0";
+      track.insertBefore(tagEl, addBtn);
+      const targetRect = tagEl.getBoundingClientRect();
+
+      addBtn.classList.remove("is-open");
+      addBtn.style.visibility = "hidden";
+      openCardEl = null;
+      const closeFinish = () => cardEl.remove();
+      if (reduced) {
+        closeFinish();
+      } else {
+        cardEl
+          .animate(
+            [
+              { opacity: 1, transform: "translateY(0) scale(1)" },
+              { opacity: 0, transform: "translateY(-10px) scale(0.93)" },
+            ],
+            { duration: 210, easing: "cubic-bezier(0.4, 0, 0.2, 1)", fill: "forwards" }
+          )
+          .finished.then(closeFinish).catch(closeFinish);
+      }
+
+      const chip = document.createElement("span");
+      chip.className = "fly-chip";
+      chip.dataset.owner = demoId;
+      chip.style.setProperty("--c", tag.color);
+      const chipDot = document.createElement("span");
+      chipDot.className = "tag-dot";
+      chipDot.style.background = tag.color;
+      const chipLabel = document.createElement("span");
+      chipLabel.textContent = tag.label;
+      chip.append(chipDot, chipLabel);
+      chip.style.width = `${startRect.width}px`;
+      chip.style.height = `${startRect.height}px`;
+      chip.style.transform = `translate3d(${startRect.left}px, ${startRect.top}px, 0) scale(1.02)`;
+      document.body.appendChild(chip);
+
+      const sx = startRect.left;
+      const sy = startRect.top;
+      const tx = targetRect.left;
+      const ty = targetRect.top;
+      const dx = tx - sx;
+      const dy = ty - sy;
+
+      const finish = () => {
+        chip.remove();
+        tagEl.style.opacity = "";
+        playLand(tagEl, "jelly");
+        ripple(tagEl, tag.color);
+        sparkle(tagEl, [tag.color, tag.dark, "#FFFFFF"], 11);
+        addBtn.style.visibility = "visible";
+        popAdd(addBtn);
+        busy = false;
+      };
+      if (reduced) {
+        finish();
+        return;
+      }
+      chip
+        .animate(
+          [
+            { transform: `translate3d(${sx}px, ${sy}px, 0) scale(1.02) rotate(0deg)`, offset: 0 },
+            {
+              transform: `translate3d(${sx + dx * 0.62}px, ${sy + dy - 28}px, 0) scale(1.08) rotate(-4deg)`,
+              offset: 0.55,
+            },
+            {
+              transform: `translate3d(${tx}px, ${ty + 2}px, 0) scale(0.96) rotate(1.4deg)`,
+              offset: 0.84,
+            },
+            { transform: `translate3d(${tx}px, ${ty}px, 0) scale(1) rotate(0deg)`, offset: 1 },
+          ],
+          { duration: 640, easing: "cubic-bezier(0.22, 0.85, 0.25, 1)", fill: "forwards" }
+        )
+        .finished.then(finish).catch(finish);
+    }
+
+    function onSelectEnsure() {
+      // New tags do not steal the active filter; keep current selection.
+    }
+
+    resetBtn.addEventListener("click", reset);
+    reset();
+  }
+
+  /* =====================================================================
+     03 · 下拉抽屉
+     ===================================================================== */
+  function initDrawer(card) {
+    const zone = card.querySelector("[data-zone]");
+    const readout = card.querySelector("[data-readout]");
+    const resetBtn = card.querySelector("[data-reset]");
+    const demoId = `drawer-${++demoSeq}`;
+    let state, track, addBtn, overlay, panel = null, open = false, busy = false, current = null;
+
+    function reset() {
+      document.querySelectorAll(`.fly-chip[data-owner="${demoId}"]`).forEach((n) => n.remove());
+      zone.innerHTML = '<div class="add-overlay" data-overlay></div>';
+      overlay = zone.querySelector("[data-overlay]");
+      state = { tags: initialTags(), activeId: "all" };
+      panel = null;
+      open = false;
+      busy = false;
+      const base = makeTrackBase(zone, state, (add) => onAddClick(add));
+      track = base.track;
+      addBtn = base.add;
+      updateReadout(readout, state);
+    }
+
+    function onAddClick(add) {
+      if (busy) return;
+      if (open) closeDrawer();
+      else openDrawer(add);
+    }
+
+    function openDrawer(add) {
+      open = true;
+      addBtn = add;
+      current = nextPalette(state.tags);
+      add.classList.add("is-open");
+      const p = document.createElement("div");
+      p.className = "drawer-panel";
+      p.innerHTML = `
+        <div class="composer-row">
+          <button class="drawer-dot" type="button" data-dot title="点击换色" aria-label="切换标签颜色"></button>
+          <input class="composer-input" data-input type="text" maxlength="8" placeholder="标签名称…" autocomplete="off" spellcheck="false" aria-label="标签名称" />
+          <button class="composer-submit" type="button" data-submit>添加</button>
+        </div>
+        <div class="palette-row" data-palette>${paletteChipsHtml(current.key)}</div>
+      `;
+      overlay.appendChild(p);
+      panel = p;
+      const dot = p.querySelector("[data-dot]");
+      const input = p.querySelector("[data-input]");
+      dot.style.background = current.color;
+      p.style.setProperty("--c", current.color);
+
+      const setColor = (next, sourceEl) => {
+        current = next;
+        p.style.setProperty("--c", current.color);
+        dot.style.background = current.color;
+        p.querySelectorAll("[data-color-key]").forEach((c) => c.classList.toggle("is-active", c.dataset.colorKey === current.key));
+        if (!reduced) {
+          sourceEl.animate(
+            [{ transform: "scale(0.72)" }, { transform: "scale(1.3)" }, { transform: "scale(1)" }],
+            { duration: 280, easing: "cubic-bezier(0.34, 1.56, 0.64, 1)" }
+          );
+        }
+      };
+      dot.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const idx = PALETTE.findIndex((x) => x.key === current.key);
+        setColor(PALETTE[(idx + 1) % PALETTE.length], dot);
+      });
+      p.querySelectorAll("[data-color-key]").forEach((chip) => {
+        chip.addEventListener("click", () => setColor(paletteByKey(chip.dataset.colorKey), chip));
+      });
+      p.querySelector("[data-submit]").addEventListener("click", commitDrawer);
+      bindInputKeys(input, commitDrawer, closeDrawer);
+
+      if (!reduced) {
+        p.animate(
+          [
+            { opacity: 0, transform: "translateY(-12px) scaleY(0.86)" },
+            { opacity: 1, transform: "translateY(0) scaleY(1.015)", offset: 0.72 },
+            { opacity: 1, transform: "translateY(0) scaleY(1)" },
+          ],
+          { duration: 400, easing: "cubic-bezier(0.22, 1.15, 0.36, 1)" }
+        );
+      }
+      window.setTimeout(() => {
+        if (panel === p) input.focus({ preventScroll: true });
+      }, 70);
+    }
+
+    function closeDrawer() {
+      if (!open) return;
+      open = false;
+      const p = panel;
+      panel = null;
+      addBtn?.classList.remove("is-open");
+      if (!p) return;
+      const finish = () => p.remove();
+      if (reduced) return finish();
+      p.animate(
+        [
+          { opacity: 1, transform: "translateY(0) scaleY(1)" },
+          { opacity: 0, transform: "translateY(-10px) scaleY(0.86)" },
+        ],
+        { duration: 210, easing: "cubic-bezier(0.4, 0, 0.2, 1)", fill: "forwards" }
+      ).finished.then(finish).catch(finish);
+    }
+
+    function commitDrawer() {
+      if (!open || busy) return;
+      const p = panel;
+      if (!p) return;
+      const input = p.querySelector("[data-input]");
+      const name = trimName(input.value);
+      if (!name) {
+        shake(p);
+        input.focus();
+        return;
+      }
+      busy = true;
+      open = false;
+      panel = null;
+      const originRect = p.querySelector("[data-dot]").getBoundingClientRect();
+      const tag = tagObj(name, current);
+      state.tags.push(tag);
+      updateReadout(readout, state);
+      const tagEl = makeTagEl(tag, state, (btn, id) => selectTag(track, state, btn, id));
+      tagEl.style.opacity = "0";
+      track.insertBefore(tagEl, addBtn);
+      const targetRect = tagEl.getBoundingClientRect();
+
+      addBtn.classList.remove("is-open");
+      addBtn.style.visibility = "hidden";
+      const closeFinish = () => p.remove();
+      if (reduced) closeFinish();
+      else
+        p.animate(
+          [
+            { opacity: 1, transform: "translateY(0) scaleY(1)" },
+            { opacity: 0, transform: "translateY(-10px) scaleY(0.86)" },
+          ],
+          { duration: 210, easing: "cubic-bezier(0.4, 0, 0.2, 1)", fill: "forwards" }
+        ).finished.then(closeFinish).catch(closeFinish);
+
+      const chip = document.createElement("span");
+      chip.className = "fly-chip";
+      chip.dataset.owner = demoId;
+      chip.style.setProperty("--c", tag.color);
+      const chipDot = document.createElement("span");
+      chipDot.className = "tag-dot";
+      chipDot.style.background = tag.color;
+      const chipLabel = document.createElement("span");
+      chipLabel.textContent = tag.label;
+      chip.append(chipDot, chipLabel);
+      document.body.appendChild(chip);
+      const cw = chip.offsetWidth;
+      const ch = chip.offsetHeight;
+      const sx = originRect.left + originRect.width / 2 - cw / 2;
+      const sy = originRect.top + originRect.height / 2 - ch / 2;
+      const tx = targetRect.left;
+      const ty = targetRect.top;
+      const dx = tx - sx;
+      const dy = ty - sy;
+
+      const finish = () => {
+        chip.remove();
+        tagEl.style.opacity = "";
+        playLand(tagEl, "jelly");
+        ripple(tagEl, tag.color);
+        sparkle(tagEl, [tag.color, tag.dark, "#FFFFFF"], 9);
+        addBtn.style.visibility = "visible";
+        popAdd(addBtn);
+        busy = false;
+      };
+      if (reduced) return finish();
+      chip
+        .animate(
+          [
+            { opacity: 0, transform: `translate3d(${sx}px, ${sy}px, 0) scale(0.72) rotate(-8deg)`, offset: 0 },
+            { opacity: 1, transform: `translate3d(${sx + dx * 0.16}px, ${sy + dy * 0.16 - 10}px, 0) scale(1.04) rotate(-3deg)`, offset: 0.22 },
+            { opacity: 1, transform: `translate3d(${tx}px, ${ty - 6}px, 0) scale(1.08) rotate(2deg)`, offset: 0.72 },
+            { opacity: 1, transform: `translate3d(${tx}px, ${ty}px, 0) scale(1) rotate(0deg)`, offset: 1 },
+          ],
+          { duration: 580, easing: "cubic-bezier(0.22, 0.9, 0.25, 1)", fill: "forwards" }
+        )
+        .finished.then(finish).catch(finish);
+    }
+
+    resetBtn.addEventListener("click", reset);
+    reset();
+  }
+
+  /* =====================================================================
+     04 · 即时新生 · 原地命名
+     ===================================================================== */
+  function initInstant(card) {
+    const zone = card.querySelector("[data-zone]");
+    const readout = card.querySelector("[data-readout]");
+    const resetBtn = card.querySelector("[data-reset]");
+    let state, track, addBtn, editing = null;
+
+    function reset() {
+      zone.innerHTML = '<div class="add-overlay" data-overlay></div>';
+      state = { tags: initialTags(), activeId: "all" };
+      editing = null;
+      const base = makeTrackBase(zone, state, (add) => onAddClick(add));
+      track = base.track;
+      addBtn = base.add;
+      updateReadout(readout, state);
+    }
+
+    const CHECK_SVG =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5L10 17.5L19 7.5"/></svg>';
+
+    function onAddClick(add) {
+      addBtn = add;
+      if (editing) {
+        confirmEdit();
+        return;
+      }
+      if (state.tags.length >= 7) {
+        shake(add);
+        return;
+      }
+      startEdit();
+    }
+
+    function setCheckMode() {
+      addBtn.classList.add("is-check");
+      addBtn.innerHTML = CHECK_SVG;
+      addBtn.title = "确认标签";
+      addBtn.setAttribute("aria-label", "确认标签");
+      if (!reduced) {
+        addBtn.animate(
+          [
+            { transform: "rotate(0deg) scale(1)" },
+            { transform: "rotate(90deg) scale(1.14)", offset: 0.55 },
+            { transform: "rotate(0deg) scale(1)", offset: 1 },
+          ],
+          { duration: 360, easing: "cubic-bezier(0.22, 1.25, 0.36, 1)" }
+        );
+      }
+    }
+
+    function restorePlus() {
+      addBtn.classList.remove("is-check");
+      addBtn.innerHTML = '<span aria-hidden="true">+</span>';
+      addBtn.title = "新建标签";
+      addBtn.setAttribute("aria-label", "新建标签");
+      if (!reduced) {
+        addBtn.animate(
+          [
+            { transform: "rotate(-90deg) scale(0.72)", opacity: 0.6 },
+            { transform: "rotate(12deg) scale(1.14)", opacity: 1, offset: 0.62 },
+            { transform: "rotate(0deg) scale(1)", opacity: 1 },
+          ],
+          { duration: 380, easing: "cubic-bezier(0.22, 1.1, 0.36, 1)" }
+        );
+      }
+    }
+
+    function startEdit() {
+      const palette = nextPalette(state.tags);
+      const tag = tagObj(uniqueTagName(state.tags), palette);
+      state.tags.push(tag);
+      setCheckMode();
+
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "tag is-editing";
+      el.dataset.id = tag.id;
+      el.style.setProperty("--c", tag.color);
+      const dot = document.createElement("span");
+      dot.className = "tag-dot";
+      dot.style.background = tag.color;
+      const input = document.createElement("input");
+      input.className = "tag-input";
+      input.type = "text";
+      input.maxLength = 8;
+      input.value = tag.label;
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      input.setAttribute("aria-label", "标签名称");
+      el.append(dot, input);
+      track.insertBefore(el, addBtn);
+      editing = { tag, el, input };
+
+      const fullW = el.getBoundingClientRect().width;
+      const focusInput = () => {
+        if (editing && editing.el === el) {
+          input.focus({ preventScroll: true });
+          input.select();
+        }
+      };
+      if (!reduced) {
+        el.style.width = "6px";
+        el.style.opacity = "0";
+        el.style.overflow = "hidden";
+        void el.offsetWidth;
+        el.animate(
+          [
+            { width: "6px", opacity: 0, transform: "scale(0.6)", offset: 0 },
+            { width: `${fullW}px`, opacity: 1, transform: "scale(1.12, 0.9)", offset: 0.64 },
+            { width: `${fullW}px`, opacity: 1, transform: "scale(0.96, 1.05)", offset: 0.84 },
+            { width: `${fullW}px`, opacity: 1, transform: "scale(1, 1)", offset: 1 },
+          ],
+          { duration: 440, easing: "cubic-bezier(0.22, 1.12, 0.36, 1)" }
+        ).finished.finally(() => {
+          if (!editing || editing.el !== el) return;
+          el.style.width = "";
+          el.style.opacity = "";
+          el.style.overflow = "";
+        });
+        window.setTimeout(focusInput, 90);
+      } else {
+        focusInput();
+      }
+
+      input.addEventListener("click", (e) => e.stopPropagation());
+      input.addEventListener("input", () => {
+        // keep the inline editor comfortably wide while still fitting inside the slot
+        const len = Array.from(input.value).length;
+        if (len > 6) input.style.width = "98px";
+        else input.style.width = "";
+      });
+      input.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.isComposing) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          confirmEdit();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          cancelEdit();
+        }
+      });
+    }
+
+    function confirmEdit() {
+      const ed = editing;
+      if (!ed) return;
+      const name = trimName(ed.input.value);
+      if (!name) {
+        shake(ed.el);
+        ed.input.focus();
+        return;
+      }
+      const fromW = ed.el.getBoundingClientRect().width;
+      ed.tag.label = name;
+      editing = null;
+
+      const label = document.createElement("span");
+      label.className = "tag-label";
+      label.textContent = name;
+      ed.input.remove();
+      ed.el.appendChild(label);
+      ed.el.classList.remove("is-editing");
+      ed.el.style.width = "auto";
+      void ed.el.offsetWidth;
+      const toW = ed.el.getBoundingClientRect().width;
+      const settle = () => {
+        ed.el.style.width = "";
+        ed.el.style.overflow = "";
+      };
+      if (!reduced && Math.abs(fromW - toW) > 0.5) {
+        ed.el.style.width = `${fromW}px`;
+        ed.el.style.overflow = "hidden";
+        void ed.el.offsetWidth;
+        ed.el
+          .animate(
+            [{ width: `${fromW}px` }, { width: `${toW}px` }],
+            { duration: 280, easing: "cubic-bezier(0.22, 1.15, 0.36, 1)" }
+          )
+          .finished.then(settle).catch(settle);
+      } else {
+        settle();
+      }
+      playLand(ed.el, "jelly");
+      ripple(ed.el, ed.tag.color);
+      sparkle(ed.el, [ed.tag.color, ed.tag.dark, "#FFFFFF"], 10);
+      restorePlus();
+      updateReadout(readout, state);
+    }
+
+    function cancelEdit() {
+      const ed = editing;
+      if (!ed) return;
+      editing = null;
+      state.tags = state.tags.filter((t) => t.id !== ed.tag.id);
+      restorePlus();
+      updateReadout(readout, state);
+      const w = ed.el.getBoundingClientRect().width;
+      const finish = () => ed.el.remove();
+      if (reduced) return finish();
+      ed.el
+        .animate(
+          [
+            { width: `${w}px`, opacity: 1, transform: "scale(1)" },
+            { width: "0px", opacity: 0, transform: "scale(0.7)" },
+          ],
+          { duration: 240, easing: "cubic-bezier(0.4, 0, 0.2, 1)", fill: "forwards" }
+        )
+        .finished.then(finish).catch(finish);
+    }
+
+    resetBtn.addEventListener("click", reset);
+    reset();
+  }
+
+  document.querySelector('[data-add-demo="morph"]') && initMorph(document.querySelector('[data-add-demo="morph"]'));
+  document.querySelector('[data-add-demo="fly"]') && initFly(document.querySelector('[data-add-demo="fly"]'));
+  document.querySelector('[data-add-demo="drawer"]') && initDrawer(document.querySelector('[data-add-demo="drawer"]'));
+  document.querySelector('[data-add-demo="instant"]') && initInstant(document.querySelector('[data-add-demo="instant"]'));
+
+  const themeToggle = document.getElementById("themeToggle");
+  const themeLabel = themeToggle.querySelector("span");
+  themeToggle.addEventListener("click", () => {
+    const root = document.documentElement;
+    const next = root.dataset.theme === "dark" ? "light" : "dark";
+    root.dataset.theme = next;
+    themeLabel.textContent = next === "dark" ? "浅色" : "深色";
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1293 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>DeskMagnet · 标签拖动动画提案</title>
+<style>
+  :root {
+    --bg: #0E1013;
+    --bg-glow: rgba(96, 165, 250, 0.07);
+    --panel: #16191E;
+    --panel-hover: #1A1E24;
+    --stage: #111418;
+    --track: #0D0F12;
+    --elev: #272C35;
+    --elev-2: #2F3540;
+    --surface: rgba(255, 255, 255, 0.045);
+    --line: rgba(255, 255, 255, 0.08);
+    --line-strong: rgba(255, 255, 255, 0.14);
+    --text: #F2F4F7;
+    --muted: #8F98A8;
+    --faint: #5F6978;
+    --shadow-card: 0 24px 60px rgba(0, 0, 0, 0.38);
+    --pill-shadow: 0 2px 10px rgba(0, 0, 0, 0.26), inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+    --ghost-shadow: 0 20px 44px rgba(0, 0, 0, 0.5), 0 4px 10px rgba(0, 0, 0, 0.28);
+    --font: "Inter", "PingFang SC", "Segoe UI Variable", "Microsoft YaHei UI", system-ui, sans-serif;
+  }
+
+  html[data-theme="light"] {
+    --bg: #E9ECEF;
+    --bg-glow: rgba(59, 130, 246, 0.06);
+    --panel: #F6F7F9;
+    --panel-hover: #FFFFFF;
+    --stage: #EDF0F4;
+    --track: #E4E8ED;
+    --elev: #FFFFFF;
+    --elev-2: #FFFFFF;
+    --surface: rgba(29, 33, 41, 0.045);
+    --line: rgba(29, 33, 41, 0.08);
+    --line-strong: rgba(29, 33, 41, 0.15);
+    --text: #1D2129;
+    --muted: #6B7280;
+    --faint: #9CA3AF;
+    --shadow-card: 0 20px 50px rgba(18, 22, 30, 0.1);
+    --pill-shadow: 0 2px 10px rgba(18, 22, 30, 0.09), inset 0 0 0 1px rgba(255, 255, 255, 0.9);
+    --ghost-shadow: 0 22px 44px rgba(18, 22, 30, 0.2), 0 4px 10px rgba(18, 22, 30, 0.12);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body { min-height: 100%; }
+
+  body {
+    font-family: var(--font);
+    color: var(--text);
+    background:
+      radial-gradient(1100px 560px at 18% -8%, var(--bg-glow), transparent 62%),
+      radial-gradient(900px 520px at 92% -14%, rgba(167, 139, 250, 0.05), transparent 60%),
+      var(--bg);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    padding: 34px clamp(18px, 3vw, 44px) 44px;
+    transition: background-color 0.3s ease, color 0.3s ease;
+  }
+
+  body.is-dragging,
+  body.is-dragging * {
+    cursor: grabbing !important;
+    user-select: none !important;
+    -webkit-user-select: none !important;
+  }
+
+  button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: none;
+    outline: none;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* ---------- Page header ---------- */
+
+  .page-head {
+    max-width: 1240px;
+    margin: 0 auto 26px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 24px;
+    flex-wrap: wrap;
+  }
+
+  .eyebrow {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--faint);
+    margin-bottom: 10px;
+  }
+
+  h1 {
+    font-size: clamp(24px, 3vw, 34px);
+    line-height: 1.15;
+    letter-spacing: -0.025em;
+    font-weight: 700;
+  }
+
+  .lede {
+    margin-top: 10px;
+    max-width: 640px;
+    font-size: 13.5px;
+    line-height: 1.65;
+    color: var(--muted);
+  }
+
+  .lede kbd {
+    font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+    font-size: 11.5px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--text);
+  }
+
+  .theme-toggle {
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 999px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    box-shadow: var(--shadow-card);
+    transition: color 0.2s ease, border-color 0.2s ease, transform 0.24s cubic-bezier(0.22, 1.2, 0.36, 1);
+  }
+
+  .theme-toggle:hover {
+    color: var(--text);
+    border-color: var(--line-strong);
+    transform: translateY(-1px);
+  }
+
+  .theme-toggle svg { width: 14px; height: 14px; }
+
+  /* ---------- Demo grid ---------- */
+
+  .demo-grid {
+    max-width: 1240px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+  }
+
+  @media (max-width: 880px) {
+    .demo-grid { grid-template-columns: minmax(0, 1fr); }
+  }
+
+  .demo-card {
+    --accent: #60A5FA;
+    position: relative;
+    border-radius: 24px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-card);
+    padding: 18px 18px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+    transition: background-color 0.24s ease, border-color 0.24s ease, transform 0.36s cubic-bezier(0.22, 1.2, 0.36, 1);
+  }
+
+  .demo-card:hover {
+    background: var(--panel-hover);
+    border-color: var(--line-strong);
+  }
+
+  .demo-card[data-demo="lift"] { --accent: #60A5FA; }
+  .demo-card[data-demo="magnet"] { --accent: #A78BFA; }
+  .demo-card[data-demo="jelly"] { --accent: #34D399; }
+  .demo-card[data-demo="inline"] { --accent: #FBBF24; }
+
+  .demo-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 2px 4px 0;
+  }
+
+  .demo-title-wrap {
+    display: flex;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .demo-index {
+    flex: none;
+    width: 34px;
+    height: 34px;
+    border-radius: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 13%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
+  }
+
+  .demo-title {
+    font-size: 14.5px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    line-height: 1.35;
+  }
+
+  .demo-desc {
+    margin-top: 3px;
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--muted);
+    max-width: 430px;
+  }
+
+  .reset-btn {
+    flex: none;
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    transition: color 0.18s ease, background-color 0.18s ease, border-color 0.18s ease, transform 0.22s cubic-bezier(0.22, 1.2, 0.36, 1);
+  }
+
+  .reset-btn:hover {
+    color: var(--text);
+    background: var(--surface);
+    border-color: var(--line-strong);
+    transform: translateY(-1px);
+  }
+
+  .reset-btn:active { transform: scale(0.95); }
+
+  /* ---------- Stage / mini header ---------- */
+
+  .demo-stage {
+    position: relative;
+    border-radius: 18px;
+    background: var(--stage);
+    border: 1px solid var(--line);
+    padding: 18px 16px 16px;
+    overflow: hidden;
+  }
+
+  .demo-stage::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(420px 160px at 18% 0%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 72%);
+    pointer-events: none;
+  }
+
+  .mini-bar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+    padding: 0 4px;
+  }
+
+  .mini-search {
+    flex: 0 1 236px;
+    height: 34px;
+    border-radius: 999px;
+    background: var(--track);
+    border: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    font-size: 11.5px;
+    color: var(--faint);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .mini-search svg { width: 13px; height: 13px; flex: none; }
+
+  .mini-seg {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: 999px;
+    background: var(--track);
+    border: 1px solid var(--line);
+    font-size: 11px;
+    color: var(--muted);
+    flex: none;
+  }
+
+  .mini-seg span {
+    height: 24px;
+    padding: 0 10px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+  }
+
+  .mini-seg .on {
+    background: var(--elev);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: var(--pill-shadow);
+  }
+
+  /* ---------- Tag track ---------- */
+
+  .tag-track {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 44px;
+    padding: 4px 2px;
+    border-radius: 999px;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+    min-width: 0;
+  }
+
+  .tag {
+    position: relative;
+    flex: none;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--muted);
+    white-space: nowrap;
+    cursor: grab;
+    touch-action: none;
+    background: transparent;
+    will-change: transform;
+    z-index: 1;
+    -webkit-user-drag: none;
+    transition: color 0.18s ease, background-color 0.18s ease;
+  }
+
+  .tag:hover {
+    color: var(--text);
+    background: var(--surface);
+  }
+
+  .tag.is-active {
+    background: var(--elev);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: var(--pill-shadow);
+  }
+
+  .tag.is-all { cursor: pointer; }
+
+  .tag-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--c);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 18%, transparent);
+  }
+
+  .tag-add {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    margin-left: 2px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface);
+    color: var(--faint);
+    font-size: 15px;
+    line-height: 1;
+    transition: color 0.18s ease, background-color 0.18s ease, transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  .tag-add:hover {
+    color: var(--text);
+    background: var(--surface);
+    transform: rotate(90deg) scale(1.06);
+  }
+
+  /* ---------- Shared drag states ---------- */
+
+  .tag-ghost {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    margin: 0 !important;
+    z-index: 9999;
+    pointer-events: none !important;
+    cursor: grabbing !important;
+    background: var(--elev) !important;
+    color: var(--text) !important;
+    font-weight: 600 !important;
+    box-shadow: var(--ghost-shadow), 0 0 0 1px var(--line-strong);
+    transition: none !important;
+    will-change: transform;
+    transform-origin: 50% 50%;
+  }
+
+  .tag-ghost--lift {
+    box-shadow:
+      0 22px 44px rgba(0, 0, 0, 0.46),
+      0 8px 18px rgba(0, 0, 0, 0.26),
+      0 0 0 1px rgba(96, 165, 250, 0.38),
+      0 0 30px rgba(96, 165, 250, 0.13) !important;
+  }
+
+  .tag-ghost--magnet {
+    box-shadow:
+      0 16px 34px rgba(0, 0, 0, 0.4),
+      0 0 0 1px rgba(167, 139, 250, 0.46),
+      0 0 0 6px rgba(167, 139, 250, 0.08),
+      0 0 34px rgba(167, 139, 250, 0.14) !important;
+  }
+
+  .tag-ghost--jelly {
+    box-shadow:
+      0 20px 40px rgba(0, 0, 0, 0.44),
+      0 0 0 1px rgba(52, 211, 153, 0.4),
+      0 0 30px rgba(52, 211, 153, 0.12) !important;
+  }
+
+  .tag.is-source {
+    opacity: 0.14;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line);
+    color: transparent;
+  }
+
+  .tag.is-source .tag-dot { opacity: 0.2; }
+
+  .demo-card[data-demo="magnet"] .tag.is-source {
+    opacity: 1;
+    background: color-mix(in srgb, #A78BFA 7%, transparent);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, #A78BFA 42%, transparent),
+      inset 0 0 14px color-mix(in srgb, #A78BFA 10%, transparent);
+    color: transparent;
+  }
+
+  .demo-card[data-demo="magnet"] .tag.is-source .tag-label { opacity: 0.18; }
+  .demo-card[data-demo="magnet"] .tag.is-source .tag-dot { opacity: 0.22; }
+
+  .tag-track.is-dragging--magnet::before {
+    content: "";
+    position: absolute;
+    left: 4px;
+    right: 4px;
+    top: 50%;
+    height: 30px;
+    transform: translateY(-50%);
+    border-radius: 999px;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, #A78BFA 9%, transparent), transparent);
+    opacity: 0;
+    animation: magnetTrackIn 0.3s ease forwards;
+    pointer-events: none;
+  }
+
+  @keyframes magnetTrackIn {
+    from { opacity: 0; transform: translateY(-50%) scaleX(0.92); }
+    to { opacity: 1; transform: translateY(-50%) scaleX(1); }
+  }
+
+  .tag.is-lifted {
+    z-index: 6;
+    background: var(--elev);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow:
+      0 18px 34px rgba(0, 0, 0, 0.46),
+      0 0 0 1px rgba(251, 191, 36, 0.42),
+      0 0 28px rgba(251, 191, 36, 0.12);
+    cursor: grabbing;
+  }
+
+  .tag-ripple {
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    border: 1px solid currentColor;
+    pointer-events: none;
+    opacity: 0;
+  }
+
+  /* ---------- Footer ---------- */
+
+  .demo-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0 4px 2px;
+    font-size: 11.5px;
+    color: var(--faint);
+    min-width: 0;
+  }
+
+  .order-readout {
+    color: var(--muted);
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: right;
+  }
+
+  .order-readout b { color: var(--text); font-weight: 600; }
+
+  .page-foot {
+    max-width: 1240px;
+    margin: 22px auto 0;
+    font-size: 11.5px;
+    color: var(--faint);
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 0 4px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .tag, .reset-btn, .tag-add, .theme-toggle { transition: none !important; }
+  }
+</style>
+</head>
+<body>
+  <header class="page-head">
+    <div>
+      <p class="eyebrow">DeskMagnet · Interaction Study</p>
+      <h1>标签拖动动画 · 4 个方案</h1>
+      <p class="lede">
+        按住任意彩色标签横向拖动（<kbd>全部</kbd> 固定不可拖），看看四种让位、悬浮与落位手感。
+        每个方案都是原生 Pointer Events + FLIP / 弹簧动画，无任何依赖。
+      </p>
+    </div>
+    <button id="themeToggle" class="theme-toggle" type="button" aria-label="切换明暗主题">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v2M12 19v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M3 12h2M19 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/><circle cx="12" cy="12" r="4"/></svg>
+      <span>浅色</span>
+    </button>
+  </header>
+
+  <main class="demo-grid">
+    <section class="demo-card" data-demo="lift">
+      <div class="demo-head">
+        <div class="demo-title-wrap">
+          <span class="demo-index">01</span>
+          <div>
+            <h2 class="demo-title">浮起 · 弹性让位</h2>
+            <p class="demo-desc">标签浮起跟随指针，随拖动速度轻微倾斜；越过其他标签中点时，其余标签用带一点回弹的弹簧曲线滑开。</p>
+          </div>
+        </div>
+        <button class="reset-btn" type="button" data-reset>重置</button>
+      </div>
+      <div class="demo-stage">
+        <div class="mini-bar">
+          <div class="mini-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <span>搜索应用、文件或拼音…</span>
+          </div>
+          <div class="mini-seg"><span class="on">应用</span><span>文件</span><span>文件夹</span></div>
+        </div>
+        <div class="tag-track" data-track></div>
+      </div>
+      <div class="demo-foot"><span>拖动排序</span><span class="order-readout" data-readout></span></div>
+    </section>
+
+    <section class="demo-card" data-demo="magnet">
+      <div class="demo-head">
+        <div class="demo-title-wrap">
+          <span class="demo-index">02</span>
+          <div>
+            <h2 class="demo-title">磁吸插槽</h2>
+            <p class="demo-desc">拖起的标签保持水平并轻轻悬浮，原位变成虚线磁吸槽；松手后沿磁轨吸回槽位，并扩散一圈淡光。</p>
+          </div>
+        </div>
+        <button class="reset-btn" type="button" data-reset>重置</button>
+      </div>
+      <div class="demo-stage">
+        <div class="mini-bar">
+          <div class="mini-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <span>搜索应用、文件或拼音…</span>
+          </div>
+          <div class="mini-seg"><span class="on">应用</span><span>文件</span><span>文件夹</span></div>
+        </div>
+        <div class="tag-track" data-track></div>
+      </div>
+      <div class="demo-foot"><span>拖动排序</span><span class="order-readout" data-readout></span></div>
+    </section>
+
+    <section class="demo-card" data-demo="jelly">
+      <div class="demo-head">
+        <div class="demo-title-wrap">
+          <span class="demo-index">03</span>
+          <div>
+            <h2 class="demo-title">果冻弹跳</h2>
+            <p class="demo-desc">拖动时按速度轻微拉伸与摆动，邻居让位带果冻回弹；落位时先压缩再弹回，像软胶磁贴贴在磁轨上。</p>
+          </div>
+        </div>
+        <button class="reset-btn" type="button" data-reset>重置</button>
+      </div>
+      <div class="demo-stage">
+        <div class="mini-bar">
+          <div class="mini-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <span>搜索应用、文件或拼音…</span>
+          </div>
+          <div class="mini-seg"><span class="on">应用</span><span>文件</span><span>文件夹</span></div>
+        </div>
+        <div class="tag-track" data-track></div>
+      </div>
+      <div class="demo-foot"><span>拖动排序</span><span class="order-readout" data-readout></span></div>
+    </section>
+
+    <section class="demo-card" data-demo="inline">
+      <div class="demo-head">
+        <div class="demo-title-wrap">
+          <span class="demo-index">04</span>
+          <div>
+            <h2 class="demo-title">原位滑行</h2>
+            <p class="demo-desc">不生成悬浮副本，标签本体贴着轨道滑行换位，其余标签像被推开的弹性轨道一样让位，松手后回弹入槽。</p>
+          </div>
+        </div>
+        <button class="reset-btn" type="button" data-reset>重置</button>
+      </div>
+      <div class="demo-stage">
+        <div class="mini-bar">
+          <div class="mini-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <span>搜索应用、文件或拼音…</span>
+          </div>
+          <div class="mini-seg"><span class="on">应用</span><span>文件</span><span>文件夹</span></div>
+        </div>
+        <div class="tag-track" data-track></div>
+      </div>
+      <div class="demo-foot"><span>拖动排序</span><span class="order-readout" data-readout></span></div>
+    </section>
+  </main>
+
+  <footer class="page-foot">
+    <span>提示：拖动过程中经过其他标签的左 / 右半区即可换位；点「重置」恢复初始顺序。</span>
+    <span>DeskMagnet · matte sticker motion lab</span>
+  </footer>
+
+<script>
+(() => {
+  const TAGS = [
+    { id: "dev", label: "开发", color: "#3B82F6" },
+    { id: "ai", label: "AI", color: "#8B5CF6" },
+    { id: "daily", label: "日常", color: "#10B981" },
+    { id: "game", label: "游戏", color: "#F59E0B" },
+    { id: "study", label: "学习", color: "#EF6461" },
+  ];
+  const INITIAL_ORDER = TAGS.map((t) => t.id);
+  const tagById = new Map(TAGS.map((t) => [t.id, t]));
+  const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+  const prefersReducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+
+  let demoSeq = 0;
+
+  function setupDemo(card) {
+    const mode = card.dataset.demo;
+    const demoId = `demo-${++demoSeq}`;
+    const track = card.querySelector("[data-track]");
+    const readout = card.querySelector("[data-readout]");
+    const resetBtn = card.querySelector("[data-reset]");
+
+    let order = [...INITIAL_ORDER];
+    let activeId = "all";
+    let nodes = new Map();
+    let drag = null;
+    let suppressClick = false;
+    let suppressTimer = 0;
+
+    const SPRING_SIBLING = {
+      lift: { duration: 500, easing: "cubic-bezier(0.2, 0.9, 0.24, 1)" },
+      magnet: { duration: 520, easing: "cubic-bezier(0.16, 0.86, 0.22, 1)" },
+      jelly: { duration: 560, easing: "cubic-bezier(0.22, 0.9, 0.26, 1)" },
+      inline: { duration: 420, easing: "cubic-bezier(0.2, 0.92, 0.26, 1)" },
+    };
+
+    function makeTagEl(tag) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tag";
+      btn.dataset.id = tag.id;
+      btn.style.setProperty("--c", tag.color);
+      const dot = document.createElement("span");
+      dot.className = "tag-dot";
+      const label = document.createElement("span");
+      label.className = "tag-label";
+      label.textContent = tag.label;
+      btn.append(dot, label);
+      return btn;
+    }
+
+    function updateReadout(pop = false) {
+      const labels = ["全部", ...order.map((id) => tagById.get(id).label)];
+      readout.innerHTML = `顺序：<b>${labels.join(" · ")}</b>`;
+      if (pop && !prefersReducedMotion) {
+        readout.animate(
+          [{ opacity: 0.45, transform: "translateY(1px)" }, { opacity: 1, transform: "translateY(0)" }],
+          { duration: 260, easing: "ease-out" }
+        );
+      }
+    }
+
+    function render(animateIn = false) {
+      stopDrag(false);
+      track.getAnimations({ subtree: true }).forEach((a) => a.cancel());
+      document.querySelectorAll(`.tag-ghost[data-owner="${demoId}"]`).forEach((g) => g.remove());
+      track.innerHTML = "";
+      nodes = new Map();
+
+      const allBtn = document.createElement("button");
+      allBtn.type = "button";
+      allBtn.className = `tag is-all${activeId === "all" ? " is-active" : ""}`;
+      allBtn.dataset.id = "all";
+      allBtn.textContent = "全部";
+      track.appendChild(allBtn);
+
+      order.forEach((id, idx) => {
+        const el = makeTagEl(tagById.get(id));
+        el.classList.toggle("is-active", activeId === id);
+        el.dataset.owner = demoId;
+        track.appendChild(el);
+        nodes.set(id, el);
+        if (animateIn && !prefersReducedMotion) {
+          el.animate(
+            [
+              { opacity: 0, transform: "translateY(7px) scale(0.9)" },
+              { opacity: 1, transform: "translateY(0) scale(1)" },
+            ],
+            { duration: 420, delay: 70 + idx * 45, easing: "cubic-bezier(0.22, 1.25, 0.36, 1)", fill: "backwards" }
+          );
+        }
+      });
+
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "tag-add";
+      addBtn.dataset.owner = demoId;
+      addBtn.title = "新建标签（演示）";
+      addBtn.setAttribute("aria-label", "新建标签");
+      addBtn.innerHTML = '<span aria-hidden="true">+</span>';
+      track.appendChild(addBtn);
+
+      updateReadout();
+    }
+
+    /* ---------- layout helpers (ignore transforms / running FLIP) ---------- */
+
+    function layoutLeft(el) {
+      if (!el) return 0;
+      return track.getBoundingClientRect().left + el.offsetLeft - track.scrollLeft;
+    }
+
+    function layoutCenterX(el) {
+      return layoutLeft(el) + el.offsetWidth / 2;
+    }
+
+    function layoutRect(el) {
+      const tr = track.getBoundingClientRect();
+      return {
+        left: tr.left + el.offsetLeft - track.scrollLeft,
+        top: tr.top + el.offsetTop - track.scrollTop,
+        width: el.offsetWidth,
+        height: el.offsetHeight,
+      };
+    }
+
+    /* ---------- FLIP for neighbours ---------- */
+
+    function flipStyleFor(dx) {
+      if (mode === "magnet") {
+        return {
+          keyframes: [
+            { transform: `translate3d(${dx}px, 0, 0)`, offset: 0 },
+            { transform: `translate3d(${dx * 0.075}px, 0, 0)`, offset: 0.72 },
+            { transform: "translate3d(0, 0, 0) rotate(0deg) scale(1)", offset: 1 },
+          ],
+          options: SPRING_SIBLING.magnet,
+        };
+      }
+      if (mode === "jelly") {
+        const dir = Math.sign(dx) || 1;
+        return {
+          keyframes: [
+            { transform: `translate3d(${dx}px, 0, 0) scale(1, 1) rotate(0deg)`, offset: 0 },
+            { transform: `translate3d(${dx * 0.14}px, 0, 0) scale(1.035, 0.965) rotate(${dir * 1.4}deg)`, offset: 0.52 },
+            { transform: `translate3d(${-dx * 0.055}px, 0, 0) scale(0.975, 1.025) rotate(${-dir * 0.8}deg)`, offset: 0.78 },
+            { transform: "translate3d(0, 0, 0) scale(1, 1) rotate(0deg)", offset: 1 },
+          ],
+          options: SPRING_SIBLING.jelly,
+        };
+      }
+      // lift & inline: spring glide with a small opposing overshoot
+      const over = mode === "lift" ? 0.065 : 0.1;
+      return {
+        keyframes: [
+          { transform: `translate3d(${dx}px, 0, 0)`, offset: 0 },
+          { transform: `translate3d(${-dx * over}px, 0, 0)`, offset: 0.68 },
+          { transform: "translate3d(0, 0, 0)", offset: 1 },
+        ],
+        options: SPRING_SIBLING[mode] || SPRING_SIBLING.lift,
+      };
+    }
+
+    /* ---------- reorder while dragging (FLIP) ---------- */
+
+    function updateOrderForPointer(pointerCenterX) {
+      if (!drag) return;
+      const id = drag.id;
+      const siblings = order.filter((x) => x !== id);
+      let insertIdx = 0;
+      while (insertIdx < siblings.length && layoutCenterX(nodes.get(siblings[insertIdx])) < pointerCenterX) {
+        insertIdx++;
+      }
+      const nextOrder = [...siblings.slice(0, insertIdx), id, ...siblings.slice(insertIdx)];
+      if (nextOrder.join("|") === order.join("|")) return;
+
+      // 1. snapshot current visual rects (including any in-flight FLIP frames)
+      const prev = new Map();
+      for (const [tid, el] of nodes) {
+        const r = el.getBoundingClientRect();
+        prev.set(tid, { left: r.left, top: r.top });
+      }
+      // 2. cancel sibling animations so we can read fresh final layout after the DOM move
+      for (const [tid, el] of nodes) {
+        if (tid === id) continue;
+        el.getAnimations().forEach((a) => a.cancel());
+      }
+      // 3. apply new order & move only the dragged node
+      order = nextOrder;
+      const addBtn = track.querySelector(".tag-add");
+      const refEl = insertIdx < siblings.length ? nodes.get(siblings[insertIdx]) : addBtn;
+      if (refEl) track.insertBefore(drag.el, refEl);
+
+      // 4. FLIP animate every sibling that moved
+      for (const tid of order) {
+        if (tid === id) continue;
+        const el = nodes.get(tid);
+        const p = prev.get(tid);
+        if (!el || !p) continue;
+        const next = el.getBoundingClientRect();
+        const dx = p.left - next.left;
+        if (Math.abs(dx) < 0.5) continue;
+        const { keyframes, options } = flipStyleFor(dx);
+        el.animate(keyframes, { ...options, fill: "none" });
+      }
+      updateReadout(true);
+    }
+
+    /* ---------- drag lifecycle ---------- */
+
+    function onPointerDown(e) {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const el = e.target.closest(".tag");
+      if (!el || !track.contains(el)) return;
+      const id = el.dataset.id;
+      if (id === "all") return; // fixed system chip: click only
+      e.preventDefault();
+      if (drag) stopDrag(false);
+      const rect = el.getBoundingClientRect();
+      drag = {
+        id,
+        el,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startRect: rect,
+        startCenterX: rect.left + rect.width / 2,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        started: false,
+        ended: false,
+        raf: 0,
+        gx: rect.left,
+        gy: rect.top,
+        vx: 0,
+        vy: 0,
+        rot: 0,
+        scale: 1,
+        sx: 1,
+        sy: 1,
+        ghost: null,
+        lastTransform: "",
+      };
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", onPointerUp);
+      window.addEventListener("pointercancel", onPointerUp);
+    }
+
+    function beginDrag() {
+      const d = drag;
+      if (!d) return;
+      d.started = true;
+      suppressClick = true;
+      window.clearTimeout(suppressTimer);
+      document.body.classList.add("is-dragging");
+      card.classList.add("is-dragging");
+      track.classList.add("is-dragging", `is-dragging--${mode}`);
+
+      if (mode === "inline") {
+        d.el.classList.add("is-lifted");
+        d.lastDx = 0;
+      } else {
+        const ghost = d.el.cloneNode(true);
+        ghost.removeAttribute("data-owner");
+        ghost.classList.remove("is-active", "is-source", "is-lifted");
+        ghost.classList.add("tag-ghost", `tag-ghost--${mode}`);
+        ghost.dataset.owner = demoId;
+        ghost.style.width = `${d.startRect.width}px`;
+        ghost.style.height = `${d.startRect.height}px`;
+        ghost.style.transform = `translate3d(${d.startRect.left}px, ${d.startRect.top}px, 0) scale(1)`;
+        document.body.appendChild(ghost);
+        d.ghost = ghost;
+        d.el.classList.add("is-source");
+      }
+      d.raf = requestAnimationFrame(loop);
+    }
+
+    function loop() {
+      const d = drag;
+      if (!d || !d.started || d.ended) return;
+      d.raf = 0;
+
+      if (mode === "inline") {
+        const tr = track.getBoundingClientRect();
+        const baseLeft = tr.left + d.el.offsetLeft - track.scrollLeft;
+        const baseTop = tr.top + d.el.offsetTop - track.scrollTop;
+        const wantCenterX = d.startCenterX + (d.lastX - d.startX);
+        const wantTop = d.startRect.top + (d.lastY - d.startY);
+        const dx = wantCenterX - (baseLeft + d.el.offsetWidth / 2);
+        const dy = (wantTop - baseTop) * 0.94;
+        const vx = dx - (d.lastDx ?? 0);
+        d.lastDx = dx;
+        d.rot += (clamp(vx * 0.34, -6, 6) - d.rot) * 0.34;
+        const transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) rotate(${d.rot.toFixed(2)}deg) scale(1.06)`;
+        d.el.style.transform = transform;
+        d.lastTransform = transform;
+        d.raf = requestAnimationFrame(loop);
+        return;
+      }
+
+      const ghost = d.ghost;
+      if (!ghost) return;
+      const tx = d.startRect.left + (d.lastX - d.startX);
+      const ty = d.startRect.top + (d.lastY - d.startY);
+
+      if (mode === "lift") {
+        d.gx += (tx - d.gx) * 0.38;
+        d.gy += (ty - d.gy) * 0.38;
+        const lead = tx - d.gx;
+        d.rot += (clamp(lead * 0.032, -5.5, 5.5) - d.rot) * 0.26;
+        d.scale += (1.07 - d.scale) * 0.3;
+      } else if (mode === "magnet") {
+        d.gx += (tx - d.gx) * 0.55;
+        d.gy += (ty - 5 - d.gy) * 0.55;
+        d.rot += (0 - d.rot) * 0.35;
+        d.scale += (1.045 - d.scale) * 0.3;
+      } else if (mode === "jelly") {
+        // under-damped spring for a rubbery follow
+        d.vx = (d.vx + (tx - d.gx) * 0.22) * 0.74;
+        d.gx += d.vx;
+        d.vy = (d.vy + (ty - d.gy) * 0.22) * 0.74;
+        d.gy += d.vy;
+        const speed = Math.min(Math.abs(d.vx), 22);
+        const wobble = Math.sin(performance.now() / 68) * 1.4;
+        d.rot += (clamp(d.vx * 1.9, -8, 8) + wobble - d.rot) * 0.22;
+        const stretch = 1 + Math.min(speed * 0.0045, 0.09);
+        d.sx += (stretch - d.sx) * 0.35;
+        d.sy += (1 / stretch - d.sy) * 0.35;
+      }
+
+      let transform = `translate3d(${d.gx.toFixed(2)}px, ${d.gy.toFixed(2)}px, 0) rotate(${d.rot.toFixed(2)}deg)`;
+      if (mode === "jelly") {
+        transform += ` scale(${(1.045 * d.sx).toFixed(3)}, ${(1.045 * d.sy).toFixed(3)})`;
+      } else {
+        transform += ` scale(${d.scale.toFixed(3)})`;
+      }
+      ghost.style.transform = transform;
+      d.lastTransform = transform;
+      d.raf = requestAnimationFrame(loop);
+    }
+
+    function onPointerMove(e) {
+      const d = drag;
+      if (!d || (d.pointerId !== undefined && e.pointerId !== d.pointerId)) return;
+      if (!d.started) {
+        if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 4) return;
+        beginDrag();
+      }
+      e.preventDefault();
+      d.lastX = e.clientX;
+      d.lastY = e.clientY;
+      const pointerCenterX = d.startCenterX + (e.clientX - d.startX);
+      updateOrderForPointer(pointerCenterX);
+    }
+
+    function playLand(el, modeName) {
+      if (prefersReducedMotion) {
+        el.classList.remove("is-source");
+        return;
+      }
+      let frames;
+      let duration = 300;
+      if (modeName === "jelly") {
+        frames = [
+          { transform: "scale(1.16, 0.84)", opacity: 0.72, offset: 0 },
+          { transform: "scale(0.94, 1.07)", opacity: 1, offset: 0.42 },
+          { transform: "scale(1.035, 0.975)", opacity: 1, offset: 0.7 },
+          { transform: "scale(1, 1)", opacity: 1, offset: 1 },
+        ];
+        duration = 500;
+      } else if (modeName === "magnet") {
+        frames = [
+          { transform: "scale(0.9)", opacity: 0.55, offset: 0 },
+          { transform: "scale(1.05)", opacity: 1, offset: 0.58 },
+          { transform: "scale(1)", opacity: 1, offset: 1 },
+        ];
+        duration = 380;
+      } else {
+        frames = [
+          { transform: "scale(0.93)", opacity: 0.5, offset: 0 },
+          { transform: "scale(1.035)", opacity: 1, offset: 0.56 },
+          { transform: "scale(1)", opacity: 1, offset: 1 },
+        ];
+        duration = 340;
+      }
+      el.animate(frames, { duration, easing: "cubic-bezier(0.22, 1.25, 0.36, 1)" });
+    }
+
+    function spawnRipple(el, color) {
+      if (prefersReducedMotion) return;
+      const r = document.createElement("span");
+      r.className = "tag-ripple";
+      r.style.color = color;
+      r.style.boxShadow = `0 0 12px ${color}`;
+      el.appendChild(r);
+      r.animate(
+        [
+          { transform: "scale(1, 1)", opacity: 0.55 },
+          { transform: "scale(1.5, 1.85)", opacity: 0 },
+        ],
+        { duration: 520, easing: "cubic-bezier(0.16, 0.8, 0.24, 1)" }
+      ).finished.finally(() => r.remove());
+    }
+
+    function finishDrag(d) {
+      const el = d.el;
+      const tag = tagById.get(d.id);
+      const slot = layoutRect(el);
+      track.classList.remove("is-dragging", `is-dragging--${mode}`);
+      card.classList.remove("is-dragging");
+      document.body.classList.remove("is-dragging");
+
+      const cleanup = () => {
+        el.classList.remove("is-source", "is-lifted");
+        el.style.transform = "";
+        el.style.zIndex = "";
+        el.getAnimations().forEach((a) => a.cancel());
+        spawnRipple(el, tag.color);
+      };
+
+      if (mode === "inline") {
+        const from = d.lastTransform || "translate3d(0, 0, 0) rotate(0deg) scale(1.06)";
+        if (prefersReducedMotion) {
+          cleanup();
+        } else {
+          const anim = el.animate(
+            [
+              { transform: from, offset: 0 },
+              { transform: "translate3d(2%, 0, 0) rotate(-1.6deg) scale(1.02)", offset: 0.42 },
+              { transform: "translate3d(0, 0, 0) rotate(0deg) scale(0.985)", offset: 0.72 },
+              { transform: "translate3d(0, 0, 0) rotate(0deg) scale(1)", offset: 1 },
+            ],
+            { duration: 470, easing: "cubic-bezier(0.2, 0.86, 0.24, 1)", fill: "forwards" }
+          );
+          anim.finished.finally(() => {
+            el.style.transform = "";
+            el.classList.remove("is-lifted");
+            el.getAnimations().forEach((a) => a.cancel());
+            spawnRipple(el, tag.color);
+          });
+        }
+        return;
+      }
+
+      const ghost = d.ghost;
+      if (!ghost) return;
+      const target = `translate3d(${slot.left}px, ${slot.top}px, 0) rotate(0deg) scale(1)`;
+      let frames;
+      let options;
+      if (mode === "jelly") {
+        frames = [
+          { transform: d.lastTransform, offset: 0 },
+          {
+            transform: `translate3d(${slot.left}px, ${slot.top}px, 0) rotate(0deg) scale(1.09, 0.91)`,
+            offset: 0.6,
+          },
+          {
+            transform: `translate3d(${slot.left}px, ${slot.top}px, 0) rotate(0deg) scale(0.975, 1.03)`,
+            offset: 0.82,
+          },
+          { transform: target, offset: 1 },
+        ];
+        options = { duration: 520, easing: "cubic-bezier(0.2, 0.8, 0.22, 1)" };
+      } else if (mode === "magnet") {
+        const dx = d.gx - slot.left;
+        frames = [
+          { transform: d.lastTransform, offset: 0 },
+          {
+            transform: `translate3d(${slot.left + dx * 0.03}px, ${slot.top}px, 0) rotate(0deg) scale(1.015)`,
+            offset: 0.74,
+          },
+          { transform: target, offset: 1 },
+        ];
+        options = { duration: 480, easing: "cubic-bezier(0.16, 1.12, 0.26, 1)" };
+      } else {
+        const midX = (d.gx + slot.left) / 2;
+        const midY = (d.gy + slot.top) / 2;
+        frames = [
+          { transform: d.lastTransform, offset: 0 },
+          {
+            transform: `translate3d(${midX}px, ${midY - 6}px, 0) rotate(${d.rot * 0.5}deg) scale(1.08)`,
+            offset: 0.48,
+          },
+          {
+            transform: `translate3d(${slot.left}px, ${slot.top + 1}px, 0) rotate(0deg) scale(1.02)`,
+            offset: 0.82,
+          },
+          { transform: target, offset: 1 },
+        ];
+        options = { duration: 430, easing: "cubic-bezier(0.22, 0.88, 0.24, 1)" };
+      }
+
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        ghost.remove();
+        el.classList.remove("is-source");
+        playLand(el, mode);
+        spawnRipple(el, tag.color);
+      };
+      const anim = ghost.animate(frames, { ...options, fill: "forwards" });
+      anim.finished.then(finish).catch(finish);
+      // Safety net for throttled / background tabs.
+      window.setTimeout(finish, (options.duration || 420) + 90);
+    }
+
+    function onPointerUp(e) {
+      const d = drag;
+      if (!d || (d.pointerId !== undefined && e.pointerId !== d.pointerId)) return;
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      if (!d.started) {
+        drag = null;
+        return;
+      }
+      e.preventDefault?.();
+      d.ended = true;
+      if (d.raf) cancelAnimationFrame(d.raf);
+      d.raf = 0;
+      drag = null;
+      finishDrag(d);
+      window.clearTimeout(suppressTimer);
+      suppressTimer = window.setTimeout(() => {
+        suppressClick = false;
+      }, 90);
+    }
+
+    function stopDrag(clearGhost = true) {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      const d = drag;
+      drag = null;
+      document.body.classList.remove("is-dragging");
+      card.classList.remove("is-dragging");
+      track.classList.remove("is-dragging", "is-dragging--magnet", "is-dragging--inline");
+      if (d) {
+        if (d.raf) cancelAnimationFrame(d.raf);
+        if (d.ghost && clearGhost) d.ghost.remove();
+        d.el.classList.remove("is-source", "is-lifted");
+        d.el.style.transform = "";
+        d.el.style.zIndex = "";
+      }
+    }
+
+    /* ---------- click selection / plus wiggle ---------- */
+
+    track.addEventListener("pointerdown", onPointerDown);
+
+    track.addEventListener("click", (e) => {
+      if (suppressClick) return;
+      const add = e.target.closest(".tag-add");
+      if (add) {
+        if (!prefersReducedMotion) {
+          add.animate(
+            [
+              { transform: "rotate(0deg) scale(1)" },
+              { transform: "rotate(90deg) scale(1.18)" },
+              { transform: "rotate(90deg) scale(1)" },
+            ],
+            { duration: 420, easing: "cubic-bezier(0.34, 1.56, 0.64, 1)" }
+          );
+        }
+        return;
+      }
+      const el = e.target.closest(".tag");
+      if (!el) return;
+      const id = el.dataset.id;
+      if (id === activeId) return;
+      activeId = id;
+      track.querySelectorAll(".tag").forEach((t) => {
+        t.classList.toggle("is-active", t.dataset.id === activeId);
+        if (t.dataset.id === activeId && !prefersReducedMotion) {
+          t.animate(
+            [
+              { transform: "scale(0.93)" },
+              { transform: "scale(1.045)" },
+              { transform: "scale(1)" },
+            ],
+            { duration: 300, easing: "cubic-bezier(0.22, 1.3, 0.36, 1)" }
+          );
+        }
+      });
+    });
+
+    resetBtn.addEventListener("click", () => {
+      stopDrag(true);
+      activeId = "all";
+      order = [...INITIAL_ORDER];
+      render(true);
+    });
+
+    render(true);
+  }
+
+  document.querySelectorAll(".demo-card").forEach((card) => setupDemo(card));
+
+  /* ---------- theme toggle ---------- */
+
+  const themeToggle = document.getElementById("themeToggle");
+  const themeLabel = themeToggle.querySelector("span");
+  themeToggle.addEventListener("click", () => {
+    const root = document.documentElement;
+    const next = root.dataset.theme === "dark" ? "light" : "dark";
+    root.dataset.theme = next;
+    themeLabel.textContent = next === "dark" ? "浅色" : "深色";
+  });
+})();
+</script>
+</body>
+</html>

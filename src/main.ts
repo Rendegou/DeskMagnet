@@ -3,6 +3,14 @@ import { changeLanguage, t } from "./i18n";
 import { checkUpdate, renderUpdates } from "./updates";
 import { deskApi } from "./api";
 import {
+  DRIVE_RESULT_LIMIT,
+  filterDesktopResultsByType,
+  mergeDriveResults,
+  readyDriveLetters,
+  shouldSearchDrives,
+  type ResultType,
+} from "./searchMerge";
+import {
   HOME_ICON,
   SYS_ICONS,
   kubaiIcon,
@@ -13,7 +21,6 @@ import {
 import type {
   DesktopItem,
   DesktopSnapshot,
-  DriveSearchItem,
   DriveStatus,
   FolderEntry,
   HotkeyScope,
@@ -91,15 +98,90 @@ const INBOX_CATEGORIES = [
   { id: "file", get label() { return t("文件"); } },
 ] as const;
 
-const CATEGORIES = [
-  { id: "all", get label() { return t("全部"); } },
-  { id: "dev", get label() { return t("开发"); } },
-  { id: "ai", label: "AI" },
-  { id: "daily", get label() { return t("日常"); } },
-  { id: "game", get label() { return t("游戏"); } },
+const TYPE_TABS: { id: ResultType; get label(): string }[] = [
+  { id: "app", get label() { return t("应用"); } },
   { id: "file", get label() { return t("文件"); } },
   { id: "folder", get label() { return t("文件夹"); } },
-] as const;
+];
+
+interface DesktopTag {
+  id: string;
+  name: string;
+  colorKey: string;
+  color: string;
+  dark: string;
+  builtin?: boolean;
+}
+
+const TAGS_STORAGE_KEY = "deskmagnet.tags.v1";
+
+function makeTag(
+  id: string,
+  name: string,
+  colorKey: string,
+  builtin = false
+): DesktopTag {
+  const palette = FOLDER_PALETTE.find((p) => p.key === colorKey) ?? FOLDER_PALETTE[0];
+  return { id, name, colorKey: palette.key, color: palette.color, dark: palette.dark, builtin };
+}
+
+function createDefaultTags(): DesktopTag[] {
+  return [
+    makeTag("dev", "开发", "blue", true),
+    makeTag("ai", "AI", "violet", true),
+    makeTag("daily", "日常", "emerald", true),
+    makeTag("game", "游戏", "amber", true),
+  ];
+}
+
+function loadTags(): DesktopTag[] {
+  try {
+    const raw = localStorage.getItem(TAGS_STORAGE_KEY);
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const valid = parsed
+          .filter(
+            (x): x is Record<string, unknown> =>
+              Boolean(x) &&
+              typeof (x as Record<string, unknown>).id === "string" &&
+              typeof (x as Record<string, unknown>).name === "string" &&
+              typeof (x as Record<string, unknown>).color === "string"
+          )
+          .map((x) => ({
+            id: x.id as string,
+            name: x.name as string,
+            colorKey: typeof x.colorKey === "string" ? x.colorKey : "",
+            color: x.color as string,
+            dark: typeof x.dark === "string" ? x.dark : (x.color as string),
+            builtin: Boolean(x.builtin),
+          }));
+        if (valid.length > 0) return valid;
+      }
+    }
+  } catch {
+    // localStorage may be unavailable in restricted contexts; fall back to defaults.
+  }
+  return createDefaultTags();
+}
+
+function persistTags() {
+  try {
+    localStorage.setItem(TAGS_STORAGE_KEY, JSON.stringify(state.tags));
+  } catch {
+    // Ignore storage quota / privacy mode errors; tags still work for this session.
+  }
+}
+
+function tagLabel(tag: DesktopTag): string {
+  if (tag.builtin) {
+    if (tag.id === "ai") return "AI";
+    if (tag.name === "开发") return t("开发");
+    if (tag.name === "日常") return t("日常");
+    if (tag.name === "游戏") return t("游戏");
+  }
+  return tag.name;
+}
 
 const SYSTEM_ITEMS = [
   { id: "pc" as const, get name() { return t("此电脑"); }, icon: SYS_ICONS.pc },
@@ -116,6 +198,10 @@ interface AppState {
   activeView: string; // "all" | folder.id | "__settings__"
   settingsTab: "general" | "appearance" | "drives" | "updates";
   category: string;
+  tags: DesktopTag[];
+  typeTab: ResultType;
+  driveMerged: boolean;
+  drivePending: boolean;
   query: string;
   page: number;
   selectedIdx: number;
@@ -127,8 +213,6 @@ interface AppState {
   snapshot: DesktopSnapshot;
   results: SearchResult[];
   drives: DriveStatus[];
-  diskTotal: number;
-  diskDurationMs: number;
   settings: Settings;
   theme: ThemeState;
   hotkeyError: string;
@@ -142,6 +226,10 @@ const state: AppState = {
   activeView: "all",
   settingsTab: "general",
   category: "all",
+  tags: loadTags(),
+  typeTab: "app",
+  driveMerged: false,
+  drivePending: false,
   query: "",
   page: 0,
   selectedIdx: 0,
@@ -159,8 +247,6 @@ const state: AppState = {
   },
   results: [],
   drives: [],
-  diskTotal: 0,
-  diskDurationMs: 0,
   settings: {
     language: "zh",
     autoCheck: true,
@@ -213,6 +299,7 @@ const dom = {
 
 let searchSeq = 0;
 let searchDebounceTimer: number | null = null;
+let driveSearchTimer: number | null = null;
 let searchComposing = false;
 let toastTimer: number | null = null;
 let wheelLockUntil = 0;
@@ -546,9 +633,28 @@ function renderEnamelPaletteMarkup(activeKey: string, activeHex: string): string
   `;
 }
 
-function bindEnamelPaletteEvents(container: HTMLElement, folderId: string, closeOnPick: boolean) {
+type PaletteTarget = string | ((key: string | null, hex: string | null) => void);
+
+/** Shared 3D enamel palette binder: folder stickers pass a folder id, tags pass a handler. */
+function bindEnamelPaletteEvents(
+  container: HTMLElement,
+  target: PaletteTarget,
+  closeOnPick: boolean
+) {
   const nameEl = container.querySelector<HTMLElement>("[data-color-preview-name]");
   const defaultName = nameEl?.textContent ?? "";
+
+  const applyColor = (key: string | null, hex: string | null) => {
+    if (typeof target === "string") {
+      void deskApi.setFolderStyle(target, "__keep__", key ?? hex ?? "");
+      if (key) {
+        const label = FOLDER_PALETTE.find((p) => p.key === key)?.name ?? key;
+        showToast(`${t("磁贴配色")} · ${label}`);
+      }
+    } else {
+      target(key, hex);
+    }
+  };
 
   container.querySelectorAll<HTMLButtonElement>("[data-enamel-key]").forEach((btn) => {
     btn.addEventListener("mouseenter", () => {
@@ -559,9 +665,7 @@ function bindEnamelPaletteEvents(container: HTMLElement, folderId: string, close
     });
     btn.addEventListener("click", () => {
       const key = btn.dataset.enamelKey!;
-      const label = btn.dataset.enamelName || key;
-      void deskApi.setFolderStyle(folderId, "__keep__", key);
-      showToast(`${t("磁贴配色")} · ${label}`);
+      applyColor(key, null);
       if (closeOnPick) closeContextMenu();
     });
   });
@@ -572,9 +676,7 @@ function bindEnamelPaletteEvents(container: HTMLElement, folderId: string, close
     const hex = matteHexFromHue(Number(slider.value));
     if (nameEl) nameEl.textContent = hex;
     if (hueTimer !== null) window.clearTimeout(hueTimer);
-    hueTimer = window.setTimeout(() => {
-      void deskApi.setFolderStyle(folderId, "__keep__", hex);
-    }, 60);
+    hueTimer = window.setTimeout(() => applyColor(null, hex), 60);
   });
 }
 
@@ -989,7 +1091,808 @@ function renderFolderCustomizer(folder: FolderEntry) {
 // =========================================================================
 // Right Stage Header (Search + Segments / Folder Bar / Settings Bar)
 // =========================================================================
+const boundGroupBars = new WeakSet<HTMLElement>();
+let customTagSeq = 0;
+
+function newCustomTagId(): string {
+  let id = "";
+  do {
+    id = `tag:${Date.now().toString(36)}${customTagSeq++ ? `-${customTagSeq}` : ""}`;
+  } while (state.tags.some((tag) => tag.id === id));
+  return id;
+}
+
+function renderGroupBarMarkup(): string {
+  const allActive = state.category === "all";
+  const tagButtons = state.tags
+    .map(
+      (tag) =>
+        `<button class="group-pill${state.category === tag.id ? " is-active" : ""}" data-group="${escapeAttr(tag.id)}" role="tab" title="${escapeAttr(t("拖动排序，右键更换配色"))}"><span class="group-dot" style="background:${escapeAttr(tag.color)};"></span><span>${escapeHtml(tagLabel(tag))}</span></button>`
+    )
+    .join("");
+  return `
+    <button class="group-pill group-all${allActive ? " is-active" : ""}" data-group="all" role="tab" title="${t("全部标签")}"><span>${t("全部")}</span></button>
+    ${tagButtons}
+    <button id="groupAddBtn" class="group-add-btn" title="${t("新建标签")}" aria-label="${t("新建标签")}"><span aria-hidden="true">+</span></button>
+  `;
+}
+
+function buildGroupTagElement(tag: DesktopTag): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "group-pill";
+  btn.dataset.group = tag.id;
+  btn.setAttribute("role", "tab");
+  btn.title = t("拖动排序，右键更换配色");
+  const dot = document.createElement("span");
+  dot.className = "group-dot";
+  dot.style.background = tag.color;
+  const label = document.createElement("span");
+  label.textContent = tagLabel(tag);
+  btn.append(dot, label);
+  return btn;
+}
+
+function nextTagPalette() {
+  const used = new Set(state.tags.map((tag) => tag.color.toUpperCase()));
+  return (
+    FOLDER_PALETTE.find((p) => !used.has(p.color.toUpperCase())) ??
+    FOLDER_PALETTE[state.tags.length % FOLDER_PALETTE.length]
+  );
+}
+
+function spawnTagSparks(el: HTMLElement, color: string) {
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  const rect = el.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  for (let i = 0; i < 8; i++) {
+    const spark = document.createElement("span");
+    spark.className = "tag-spark";
+    const size = 3 + Math.random() * 3.2;
+    spark.style.width = `${size}px`;
+    spark.style.height = `${size}px`;
+    spark.style.background = i % 2 === 0 ? color : "#FFFFFF";
+    spark.style.boxShadow = `0 0 8px ${i % 2 === 0 ? color : "#FFFFFF"}`;
+    document.body.appendChild(spark);
+    const angle = (Math.PI * 2 * i) / 8 + (Math.random() - 0.5) * 0.6;
+    const dist = 24 + Math.random() * 22;
+    const dx = Math.cos(angle) * dist;
+    const dy = Math.sin(angle) * dist - 6;
+    spark
+      .animate(
+        [
+          { transform: `translate3d(${cx}px, ${cy}px, 0) scale(1)`, opacity: 1, offset: 0 },
+          { transform: `translate3d(${cx + dx * 0.72}px, ${cy + dy * 0.72}px, 0) scale(0.7)`, opacity: 0.9, offset: 0.6 },
+          { transform: `translate3d(${cx + dx}px, ${cy + dy}px, 0) scale(0.1)`, opacity: 0, offset: 1 },
+        ],
+        {
+          duration: 460 + Math.random() * 180,
+          delay: Math.random() * 40,
+          easing: "cubic-bezier(0.16, 0.8, 0.3, 1)",
+          fill: "forwards",
+        }
+      )
+      .finished.finally(() => spark.remove());
+  }
+}
+
+function applyTagColor(tag: DesktopTag, key: string | null, hex: string | null) {
+  if (key) {
+    const palette = FOLDER_PALETTE.find((p) => p.key === key);
+    if (palette) {
+      tag.colorKey = palette.key;
+      tag.color = palette.color;
+      tag.dark = palette.dark;
+    }
+  } else if (hex) {
+    tag.colorKey = "";
+    tag.color = hex;
+    tag.dark = hex;
+  }
+  persistTags();
+  const dot = dom.stageHeader.querySelector<HTMLElement>(
+    `.group-pill[data-group="${CSS.escape(tag.id)}"] .group-dot`
+  );
+  if (dot) dot.style.background = tag.color;
+}
+
+function openTagColorMenu(clientX: number, clientY: number, tagId: string) {
+  const tag = state.tags.find((x) => x.id === tagId);
+  if (!tag) return;
+  hideTooltip();
+  closeFolderCustomizer();
+  dom.contextMenu.innerHTML = `
+    <div class="ctx-meta-header"><span><span class="group-dot" style="display:inline-block;background:${escapeAttr(tag.color)};margin-right:6px;"></span>${escapeHtml(tagLabel(tag))}</span><span class="ctx-meta-val">${t("标签配色")}</span></div>
+    <div class="ctx-section">
+      ${renderEnamelPaletteMarkup(tag.colorKey, tag.color)}
+    </div>
+    ${
+      tag.builtin
+        ? ""
+        : `<div class="ctx-sep"></div>
+           <button class="ctx-item is-danger" data-tag-act="delete">
+             <span class="ctx-item-left">${kubaiIcon("x", 14)}<span>${t("删除标签")}</span></span>
+           </button>`
+    }
+  `;
+  bindEnamelPaletteEvents(dom.contextMenu, (key, hex) => applyTagColor(tag, key, hex), true);
+  dom.contextMenu
+    .querySelector<HTMLButtonElement>('[data-tag-act="delete"]')
+    ?.addEventListener("click", () => {
+      closeContextMenu();
+      state.tags = state.tags.filter((x) => x.id !== tag.id);
+      persistTags();
+      const wasActive = state.category === tag.id;
+      if (wasActive) {
+        state.category = "all";
+        state.page = 0;
+        state.selectedIdx = 0;
+      }
+      refreshGroupBar();
+      showToast(`${t("已删除标签")} · ${tagLabel(tag)}`);
+      if (wasActive) void runBackendSearch({ useFlip: true });
+    });
+  positionContextMenu(clientX, clientY, "grid");
+}
+
+function refreshGroupBar() {
+  const groupBar = document.getElementById("groupBar");
+  if (!groupBar) return;
+  groupBar.innerHTML = renderGroupBarMarkup();
+  bindGroupBarEvents(groupBar);
+}
+
+function activateTag(groupBar: HTMLElement, tagId: string) {
+  if (state.category === tagId) return;
+  state.category = tagId;
+  state.page = 0;
+  state.selectedIdx = 0;
+  groupBar
+    .querySelectorAll<HTMLButtonElement>(".group-pill")
+    .forEach((b) => b.classList.toggle("is-active", b.dataset.group === tagId));
+  closeContextMenu();
+  void runBackendSearch({ useFlip: true });
+}
+
+function bindGroupBarEvents(groupBar: HTMLElement) {
+  if (boundGroupBars.has(groupBar)) return;
+  boundGroupBars.add(groupBar);
+
+  const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  let suppressClick = false;
+  let suppressTimer = 0;
+
+  /* ---------------- magnet drag (02) ---------------- */
+
+  interface TagDragState {
+    id: string;
+    el: HTMLButtonElement;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startRect: DOMRect;
+    lastX: number;
+    lastY: number;
+    started: boolean;
+    ended: boolean;
+    raf: number;
+    gx: number;
+    gy: number;
+    scale: number;
+    rot: number;
+    ghost: HTMLButtonElement | null;
+    lastTransform: string;
+  }
+  let drag: TagDragState | null = null;
+
+  const tagNodes = (): Map<string, HTMLButtonElement> => {
+    const map = new Map<string, HTMLButtonElement>();
+    groupBar.querySelectorAll<HTMLButtonElement>(".group-pill[data-group]").forEach((btn) => {
+      const id = btn.dataset.group;
+      if (id && id !== "all") map.set(id, btn);
+    });
+    return map;
+  };
+
+  // Layout helpers read offset* instead of getBoundingClientRect() so in-flight FLIP transforms never skew ordering.
+  const layoutCenterX = (el: HTMLElement): number => {
+    const gr = groupBar.getBoundingClientRect();
+    return gr.left + el.offsetLeft - groupBar.scrollLeft + el.offsetWidth / 2;
+  };
+
+  const layoutRect = (el: HTMLElement) => {
+    const gr = groupBar.getBoundingClientRect();
+    return {
+      left: gr.left + el.offsetLeft - groupBar.scrollLeft,
+      top: gr.top + el.offsetTop - groupBar.scrollTop,
+      width: el.offsetWidth,
+      height: el.offsetHeight,
+    };
+  };
+
+  const updateOrderForPointer = (pointerCenterX: number) => {
+    const d = drag;
+    if (!d) return;
+    const nodes = tagNodes();
+    const ids = state.tags.map((tag) => tag.id);
+    const siblings = ids.filter((id) => id !== d.id);
+    let insertIdx = 0;
+    while (insertIdx < siblings.length) {
+      const node = nodes.get(siblings[insertIdx]);
+      if (!node || layoutCenterX(node) >= pointerCenterX) break;
+      insertIdx++;
+    }
+    const nextIds = [...siblings.slice(0, insertIdx), d.id, ...siblings.slice(insertIdx)];
+    if (nextIds.join("|") === ids.join("|")) return;
+
+    // 1. Snapshot current visual positions (including mid-flight FLIP frames).
+    const prev = new Map<string, { left: number; top: number }>();
+    for (const [id, el] of nodes) {
+      const rect = el.getBoundingClientRect();
+      prev.set(id, { left: rect.left, top: rect.top });
+    }
+    // 2. Cancel sibling animations so fresh layout positions can be measured after the DOM move.
+    for (const [id, el] of nodes) {
+      if (id === d.id) continue;
+      el.getAnimations().forEach((anim) => anim.cancel());
+    }
+    // 3. Apply new persistent tag order and move only the dragged placeholder node.
+    const byId = new Map(state.tags.map((tag) => [tag.id, tag] as const));
+    state.tags = nextIds.map((id) => byId.get(id)).filter((tag): tag is DesktopTag => Boolean(tag));
+    const refEl = insertIdx < siblings.length ? nodes.get(siblings[insertIdx]) : groupBar.querySelector<HTMLElement>("#groupAddBtn");
+    if (refEl) groupBar.insertBefore(d.el, refEl);
+
+    // 4. 磁吸让位：siblings glide toward the vacated slot with a tight, damped magnetic settle.
+    for (const id of nextIds) {
+      if (id === d.id) continue;
+      const el = nodes.get(id);
+      const p = prev.get(id);
+      if (!el || !p) continue;
+      const next = el.getBoundingClientRect();
+      const dx = p.left - next.left;
+      if (Math.abs(dx) < 0.5) continue;
+      el.animate(
+        [
+          { transform: `translate3d(${dx}px, 0, 0)`, offset: 0 },
+          { transform: `translate3d(${dx * 0.075}px, 0, 0)`, offset: 0.72 },
+          { transform: "translate3d(0, 0, 0) rotate(0deg) scale(1)", offset: 1 },
+        ],
+        { duration: 520, easing: "cubic-bezier(0.16, 0.86, 0.22, 1)" }
+      );
+    }
+  };
+
+  const loop = () => {
+    const d = drag;
+    if (!d || !d.started || d.ended) return;
+    d.raf = 0;
+    const ghost = d.ghost;
+    if (!ghost) return;
+    // 磁吸跟随：快速贴近指针，整体保持水平并轻微悬浮 5px。
+    const tx = d.startRect.left + (d.lastX - d.startX);
+    const ty = d.startRect.top + (d.lastY - d.startY) - 5;
+    d.gx += (tx - d.gx) * 0.55;
+    d.gy += (ty - d.gy) * 0.55;
+    d.scale += (1.045 - d.scale) * 0.3;
+    d.rot += (0 - d.rot) * 0.35;
+    const transform = `translate3d(${d.gx.toFixed(2)}px, ${d.gy.toFixed(2)}px, 0) rotate(${d.rot.toFixed(2)}deg) scale(${d.scale.toFixed(3)})`;
+    ghost.style.transform = transform;
+    d.lastTransform = transform;
+    d.raf = requestAnimationFrame(loop);
+  };
+
+  const beginDrag = () => {
+    const d = drag;
+    if (!d) return;
+    d.started = true;
+    suppressClick = true;
+    closeContextMenu();
+    document.body.classList.add("is-tag-dragging");
+    groupBar.classList.add("is-tag-dragging-magnet");
+    const ghost = d.el.cloneNode(true) as HTMLButtonElement;
+    ghost.classList.remove("is-active");
+    ghost.removeAttribute("data-group");
+    ghost.setAttribute("aria-hidden", "true");
+    ghost.classList.add("group-ghost");
+    ghost.style.width = `${d.startRect.width}px`;
+    ghost.style.height = `${d.startRect.height}px`;
+    ghost.style.transform = `translate3d(${d.startRect.left}px, ${d.startRect.top}px, 0) rotate(0deg) scale(1)`;
+    document.body.appendChild(ghost);
+    d.ghost = ghost;
+    d.el.classList.add("is-source");
+    d.lastTransform = ghost.style.transform;
+    d.raf = requestAnimationFrame(loop);
+  };
+
+  const playLand = (el: HTMLElement) => {
+    if (reduceMotion) return;
+    el.animate(
+      [
+        { transform: "scale(0.9)", opacity: 0.55, offset: 0 },
+        { transform: "scale(1.05)", opacity: 1, offset: 0.58 },
+        { transform: "scale(1)", opacity: 1, offset: 1 },
+      ],
+      { duration: 380, easing: "cubic-bezier(0.22, 1.25, 0.36, 1)" }
+    );
+  };
+
+  const spawnRipple = (el: HTMLElement, color: string) => {
+    if (reduceMotion) return;
+    const ripple = document.createElement("span");
+    ripple.className = "group-ripple";
+    ripple.style.color = color;
+    ripple.style.boxShadow = `0 0 12px ${color}`;
+    el.appendChild(ripple);
+    ripple
+      .animate(
+        [
+          { transform: "scale(1, 1)", opacity: 0.55 },
+          { transform: "scale(1.5, 1.85)", opacity: 0 },
+        ],
+        { duration: 520, easing: "cubic-bezier(0.16, 0.8, 0.24, 1)" }
+      )
+      .finished.finally(() => ripple.remove());
+  };
+
+  const finishDrag = (d: TagDragState) => {
+    const el = d.el;
+    const tag = state.tags.find((t) => t.id === d.id);
+    const ghost = d.ghost;
+    groupBar.classList.remove("is-tag-dragging-magnet");
+    document.body.classList.remove("is-tag-dragging");
+    persistTags();
+
+    if (!ghost) {
+      el.classList.remove("is-source");
+      spawnRipple(el, tag?.color || "#A78BFA");
+      return;
+    }
+    const slot = layoutRect(el);
+    const dx = d.gx - slot.left;
+    const target = `translate3d(${slot.left}px, ${slot.top}px, 0) rotate(0deg) scale(1)`;
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      ghost.remove();
+      el.classList.remove("is-source");
+      playLand(el);
+      spawnRipple(el, tag?.color || "#A78BFA");
+    };
+    if (reduceMotion) {
+      settle();
+      return;
+    }
+    // 磁吸归位：带一点过冲地吸回槽位，再在原地轻轻弹一下。
+    ghost
+      .animate(
+        [
+          { transform: d.lastTransform, offset: 0 },
+          {
+            transform: `translate3d(${slot.left + dx * 0.03}px, ${slot.top}px, 0) rotate(0deg) scale(1.015)`,
+            offset: 0.74,
+          },
+          { transform: target, offset: 1 },
+        ],
+        { duration: 480, easing: "cubic-bezier(0.16, 1.12, 0.26, 1)", fill: "forwards" }
+      )
+      .finished.then(settle)
+      .catch(settle);
+    window.setTimeout(settle, 570);
+  };
+
+  const removeDragListeners = () => {
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", onPointerUp);
+    window.removeEventListener("pointercancel", onPointerUp);
+  };
+
+  const onPointerMove = (e: PointerEvent) => {
+    const d = drag;
+    if (!d || (d.pointerId !== undefined && e.pointerId !== d.pointerId)) return;
+    if (!d.started) {
+      if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 4) return;
+      beginDrag();
+    }
+    e.preventDefault();
+    d.lastX = e.clientX;
+    d.lastY = e.clientY;
+    const pointerCenterX = d.startRect.left + d.startRect.width / 2 + (e.clientX - d.startX);
+    updateOrderForPointer(pointerCenterX);
+  };
+
+  const onPointerUp = (e: PointerEvent) => {
+    const d = drag;
+    if (!d || (d.pointerId !== undefined && e.pointerId !== d.pointerId)) return;
+    removeDragListeners();
+    if (!d.started) {
+      drag = null;
+      return;
+    }
+    d.ended = true;
+    if (d.raf) cancelAnimationFrame(d.raf);
+    d.raf = 0;
+    drag = null;
+    finishDrag(d);
+    window.clearTimeout(suppressTimer);
+    suppressTimer = window.setTimeout(() => {
+      suppressClick = false;
+    }, 80);
+  };
+
+  /* ---------------- add tag creator card (02 浮卡飞出 · 色点版) ---------------- */
+
+  interface TagCreatorState {
+    card: HTMLDivElement;
+    addBtn: HTMLButtonElement;
+    input: HTMLInputElement;
+    dot: HTMLButtonElement;
+    current: (typeof FOLDER_PALETTE)[number];
+  }
+  let creator: TagCreatorState | null = null;
+  let creatorBusy = false;
+  let docDownHandler: ((e: MouseEvent) => void) | null = null;
+
+  const removeDocDown = () => {
+    if (docDownHandler) {
+      window.removeEventListener("mousedown", docDownHandler);
+      docDownHandler = null;
+    }
+  };
+
+  const closeCreator = (immediate = false) => {
+    const c = creator;
+    if (!c) return;
+    creator = null;
+    removeDocDown();
+    c.addBtn.classList.remove("is-open");
+    if (immediate || reduceMotion) {
+      c.card.remove();
+      return;
+    }
+    c.card
+      .animate(
+        [
+          { opacity: 1, transform: "translateY(0) scale(1)" },
+          { opacity: 0, transform: "translateY(-8px) scale(0.94)" },
+        ],
+        { duration: 200, easing: "cubic-bezier(0.4, 0, 0.2, 1)", fill: "forwards" }
+      )
+      .finished.then(() => c.card.remove())
+      .catch(() => c.card.remove());
+  };
+
+  const openCreator = (addBtn: HTMLButtonElement) => {
+    if (creatorBusy) return;
+    if (creator) {
+      closeCreator();
+      return;
+    }
+    const current = nextTagPalette();
+    addBtn.classList.add("is-open");
+
+    const card = document.createElement("div");
+    card.className = "tag-creator";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-label", t("新建标签"));
+    card.innerHTML = `
+      <div class="tag-creator-head">
+        <span class="tag-creator-kicker">${t("新建标签")}</span>
+        <button class="tag-creator-esc" type="button" data-creator-close>Esc</button>
+      </div>
+      <div class="tag-creator-row">
+        <button class="tag-creator-dot" type="button" data-creator-dot title="${escapeAttr(t("点击换色"))}" aria-label="${escapeAttr(t("切换标签颜色"))}" style="--c:${escapeAttr(current.color)};background:${escapeAttr(current.color)};"></button>
+        <input class="tag-creator-input" type="text" maxlength="8" placeholder="${escapeAttr(t("给标签起个名字…"))}" autocomplete="off" spellcheck="false" aria-label="${escapeAttr(t("标签名称"))}" />
+        <button class="tag-creator-submit" type="button" data-creator-submit>${t("添加")}</button>
+      </div>
+      <div class="tag-creator-palette">
+        ${FOLDER_PALETTE.map(
+          (p) =>
+            `<button class="creator-chip${p.key === current.key ? " is-active" : ""}" type="button" data-creator-color="${p.key}" style="--chip-bg:${p.color};--chip-dark:${p.dark};" title="${escapeAttr(p.name)}" aria-label="${escapeAttr(p.name)}"></button>`
+        ).join("")}
+      </div>
+    `;
+    groupBar.appendChild(card);
+    const barW = groupBar.clientWidth;
+    const cardW = card.offsetWidth;
+    const left = Math.max(0, Math.min(addBtn.offsetLeft, Math.max(0, barW - cardW)));
+    card.style.left = `${Math.round(left)}px`;
+
+    const input = card.querySelector<HTMLInputElement>(".tag-creator-input")!;
+    const dot = card.querySelector<HTMLButtonElement>("[data-creator-dot]")!;
+    const stateObj: TagCreatorState = { card, addBtn, input, dot, current };
+    creator = stateObj;
+
+    const setColor = (p: (typeof FOLDER_PALETTE)[number]) => {
+      stateObj.current = p;
+      dot.style.setProperty("--c", p.color);
+      dot.style.background = p.color;
+      card
+        .querySelectorAll<HTMLButtonElement>("[data-creator-color]")
+        .forEach((chip) => chip.classList.toggle("is-active", chip.dataset.creatorColor === p.key));
+      if (!reduceMotion) {
+        dot.animate(
+          [{ transform: "scale(0.72)" }, { transform: "scale(1.3)" }, { transform: "scale(1)" }],
+          { duration: 280, easing: "cubic-bezier(0.34, 1.56, 0.64, 1)" }
+        );
+      }
+    };
+    dot.addEventListener("click", () => {
+      const idx = FOLDER_PALETTE.findIndex((p) => p.key === stateObj.current.key);
+      setColor(FOLDER_PALETTE[(idx + 1) % FOLDER_PALETTE.length]);
+    });
+    card.querySelectorAll<HTMLButtonElement>("[data-creator-color]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const palette = FOLDER_PALETTE.find((p) => p.key === chip.dataset.creatorColor);
+        if (palette) setColor(palette);
+      });
+    });
+    card.querySelector("[data-creator-close]")?.addEventListener("click", () => closeCreator());
+    card.querySelector("[data-creator-submit]")?.addEventListener("click", () => commitCreator());
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.isComposing) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitCreator();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeCreator();
+      }
+    });
+
+    docDownHandler = (ev: MouseEvent) => {
+      if (!creator) return;
+      const target = ev.target as Node;
+      if (creator.card.contains(target) || creator.addBtn.contains(target)) return;
+      closeCreator();
+    };
+    window.addEventListener("mousedown", docDownHandler);
+
+    if (!reduceMotion) {
+      card.animate(
+        [
+          { opacity: 0, transform: "translateY(-10px) scale(0.94)" },
+          { opacity: 1, transform: "translateY(0) scale(1.015)", offset: 0.72 },
+          { opacity: 1, transform: "translateY(0) scale(1)" },
+        ],
+        { duration: 380, easing: "cubic-bezier(0.22, 1.15, 0.36, 1)" }
+      );
+    }
+    window.setTimeout(() => {
+      if (creator === stateObj) input.focus({ preventScroll: true });
+    }, 70);
+  };
+
+  const commitCreator = () => {
+    const c = creator;
+    if (!c || creatorBusy) return;
+    const name = Array.from(c.input.value.trim()).slice(0, 8).join("");
+    if (!name) {
+      c.card.animate(
+        [
+          { transform: "translateX(0)" },
+          { transform: "translateX(-4px)" },
+          { transform: "translateX(4px)" },
+          { transform: "translateX(-2px)" },
+          { transform: "translateX(0)" },
+        ],
+        { duration: 240, easing: "cubic-bezier(0.36, 0.07, 0.19, 0.97)" }
+      );
+      c.input.focus();
+      return;
+    }
+    const existing = state.tags.find(
+      (tag) => tag.name.toLowerCase() === name.toLowerCase() || tagLabel(tag).toLowerCase() === name.toLowerCase()
+    );
+    if (existing) {
+      closeCreator();
+      activateTag(groupBar, existing.id);
+      showToast(`${t("标签已存在")} · ${tagLabel(existing)}`);
+      return;
+    }
+
+    creatorBusy = true;
+    creator = null;
+    removeDocDown();
+    const dotRect = c.dot.getBoundingClientRect();
+    const palette = c.current;
+    c.addBtn.classList.remove("is-open");
+    c.addBtn.style.visibility = "hidden";
+
+    const closeCard = () => c.card.remove();
+    if (reduceMotion) {
+      closeCard();
+    } else {
+      c.card
+        .animate(
+          [
+            { opacity: 1, transform: "translateY(0) scale(1)" },
+            { opacity: 0, transform: "translateY(-10px) scale(0.93)" },
+          ],
+          { duration: 210, easing: "cubic-bezier(0.4, 0, 0.2, 1)", fill: "forwards" }
+        )
+        .finished.then(closeCard)
+        .catch(closeCard);
+    }
+
+    const newTag: DesktopTag = {
+      id: newCustomTagId(),
+      name,
+      colorKey: palette.key,
+      color: palette.color,
+      dark: palette.dark,
+    };
+    state.tags.push(newTag);
+    const tagEl = buildGroupTagElement(newTag);
+    tagEl.style.opacity = "0";
+    tagEl.style.pointerEvents = "none";
+    groupBar.insertBefore(tagEl, c.addBtn);
+    const targetRect = tagEl.getBoundingClientRect();
+
+    const chip = document.createElement("span");
+    chip.className = "tag-fly-chip";
+    chip.style.setProperty("--c", newTag.color);
+    const chipDot = document.createElement("span");
+    chipDot.className = "group-dot";
+    chipDot.style.background = newTag.color;
+    const chipLabel = document.createElement("span");
+    chipLabel.textContent = newTag.name;
+    chip.append(chipDot, chipLabel);
+    document.body.appendChild(chip);
+    const cw = chip.offsetWidth;
+    const ch = chip.offsetHeight;
+    const sx = dotRect.left + dotRect.width / 2 - cw / 2;
+    const sy = dotRect.top + dotRect.height / 2 - ch / 2;
+    const tx = targetRect.left;
+    const ty = targetRect.top;
+    const dx = tx - sx;
+    const dy = ty - sy;
+
+    const finish = () => {
+      chip.remove();
+      tagEl.style.opacity = "";
+      tagEl.style.pointerEvents = "";
+      state.category = newTag.id;
+      state.page = 0;
+      state.selectedIdx = 0;
+      groupBar
+        .querySelectorAll<HTMLElement>(".group-pill")
+        .forEach((b) => b.classList.toggle("is-active", b.dataset.group === newTag.id));
+      persistTags();
+      c.addBtn.style.visibility = "visible";
+      if (!reduceMotion) {
+        c.addBtn.animate(
+          [
+            { transform: "scale(0.45) rotate(-45deg)", opacity: 0 },
+            { transform: "scale(1.12) rotate(8deg)", opacity: 1, offset: 0.64 },
+            { transform: "scale(1) rotate(0deg)", opacity: 1 },
+          ],
+          { duration: 360, easing: "cubic-bezier(0.22, 1.25, 0.36, 1)" }
+        );
+      }
+      playLand(tagEl);
+      spawnRipple(tagEl, newTag.color);
+      spawnTagSparks(tagEl, newTag.color);
+      showToast(`${t("已新建标签")} · ${newTag.name}`);
+      creatorBusy = false;
+      void runBackendSearch({ useFlip: true });
+    };
+
+    if (reduceMotion) {
+      finish();
+      return;
+    }
+    chip
+      .animate(
+        [
+          { opacity: 0, transform: `translate3d(${sx}px, ${sy}px, 0) scale(0.65) rotate(-6deg)`, offset: 0 },
+          {
+            opacity: 1,
+            transform: `translate3d(${sx + dx * 0.12}px, ${sy + dy * 0.12 - 8}px, 0) scale(1.03) rotate(-3deg)`,
+            offset: 0.16,
+          },
+          {
+            opacity: 1,
+            transform: `translate3d(${sx + dx * 0.62}px, ${sy + dy * 0.62 - 18}px, 0) scale(1.08) rotate(-2deg)`,
+            offset: 0.56,
+          },
+          {
+            opacity: 1,
+            transform: `translate3d(${tx}px, ${ty + 2}px, 0) scale(0.96) rotate(1.2deg)`,
+            offset: 0.84,
+          },
+          { opacity: 1, transform: `translate3d(${tx}px, ${ty}px, 0) scale(1) rotate(0deg)`, offset: 1 },
+        ],
+        { duration: 620, easing: "cubic-bezier(0.22, 0.85, 0.25, 1)", fill: "forwards" }
+      )
+      .finished.then(finish)
+      .catch(finish);
+  };
+
+  const cleanup = () => {
+    removeDocDown();
+    closeCreator(true);
+    removeDragListeners();
+    if (drag) {
+      if (drag.raf) cancelAnimationFrame(drag.raf);
+      drag.ghost?.remove();
+      drag.el.classList.remove("is-source");
+      drag = null;
+    }
+    document.body.classList.remove("is-tag-dragging");
+  };
+  (groupBar as HTMLElement & { __tagCleanup?: () => void }).__tagCleanup = cleanup;
+
+  /* ---------------- delegated events (survive dynamic tag inserts) ---------------- */
+
+  groupBar.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(".group-pill[data-group]");
+    if (!btn || !groupBar.contains(btn)) return;
+    const tagId = btn.dataset.group;
+    if (!tagId || tagId === "all") return;
+    if (creator) closeCreator();
+    const rect = btn.getBoundingClientRect();
+    drag = {
+      id: tagId,
+      el: btn,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startRect: rect,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      started: false,
+      ended: false,
+      raf: 0,
+      gx: rect.left,
+      gy: rect.top,
+      scale: 1,
+      rot: 0,
+      ghost: null,
+      lastTransform: `translate3d(${rect.left}px, ${rect.top}px, 0) scale(1)`,
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+  });
+
+  groupBar.addEventListener("click", (e) => {
+    const target = e.target as HTMLElement;
+    const addBtn = target.closest<HTMLButtonElement>("#groupAddBtn");
+    if (addBtn && groupBar.contains(addBtn)) {
+      openCreator(addBtn);
+      return;
+    }
+    if (suppressClick) return;
+    const btn = target.closest<HTMLButtonElement>(".group-pill[data-group]");
+    if (!btn || !groupBar.contains(btn)) return;
+    activateTag(groupBar, btn.dataset.group!);
+  });
+
+  groupBar.addEventListener("contextmenu", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(".group-pill[data-group]");
+    if (!btn || !groupBar.contains(btn)) return;
+    const tagId = btn.dataset.group;
+    if (!tagId || tagId === "all") return;
+    e.preventDefault();
+    e.stopPropagation();
+    openTagColorMenu(e.clientX, e.clientY, tagId);
+  });
+}
+
+function stageSearchPlaceholder(): string {
+  return t("搜索应用、文件或拼音（如 chrome / code / bgw）...");
+}
+
 function renderStageHeader() {
+  const previousGroupBar = dom.stageHeader.querySelector<HTMLElement>("#groupBar") as
+    | (HTMLElement & { __tagCleanup?: () => void })
+    | null;
+  previousGroupBar?.__tagCleanup?.();
+  dom.stageHeader.classList.toggle("has-tabs", state.activeView === "all");
   if (state.activeView === "__settings__") {
     dom.stageHeader.innerHTML = `
       <div class="folder-bar">
@@ -1031,56 +1934,44 @@ function renderStageHeader() {
   }
 
   if (state.activeView === "all") {
-    const hasDrives = state.drives.some((d) => d.enabled);
-    if (!hasDrives && state.category === "disk") {
-      state.category = "all";
-    }
-    const visibleCats = hasDrives
-      ? [...CATEGORIES, { id: "disk", label: t("全盘") }]
-      : [...CATEGORIES];
-    const placeholder =
-      state.category === "disk"
-        ? t("搜索已开启磁盘（如 D: / C:）中的文件...")
-        : t("搜索桌面应用、文件夹或拼音...");
+    const placeholder = stageSearchPlaceholder();
 
     dom.stageHeader.innerHTML = `
-      <div class="search-box">
-        ${kubaiIcon("search", 16)}
-        <input id="searchInput" class="search-input" type="text" placeholder="${placeholder}" value="${escapeAttr(state.query)}" autocomplete="off" spellcheck="false" />
-        <button id="searchClear" class="search-clear${state.query ? " visible" : ""}" aria-label="${t("清除")}">${kubaiIcon("x", 12)}</button>
+      <div class="stage-header-row">
+        <div class="search-box">
+          ${kubaiIcon("search", 16)}
+          <input id="searchInput" class="search-input" type="text" placeholder="${placeholder}" value="${escapeAttr(state.query)}" autocomplete="off" spellcheck="false" />
+          <button id="searchClear" class="search-clear${state.query ? " visible" : ""}" aria-label="${t("清除")}">${kubaiIcon("x", 12)}</button>
+        </div>
+        <div id="typeSeg" class="seg-control" role="tablist" aria-label="${t("内容类型")}">
+          <div id="typeSegThumb" class="seg-thumb" aria-hidden="true"></div>
+          ${TYPE_TABS.map(
+            (tab) =>
+              `<button class="seg-btn${state.typeTab === tab.id ? " is-active" : ""}" data-type="${tab.id}" role="tab">${tab.label}</button>`
+          ).join("")}
+        </div>
       </div>
-      <div id="segControl" class="seg-control" role="tablist">
-        <div id="segThumb" class="seg-thumb" aria-hidden="true"></div>
-        ${visibleCats
-          .map(
-            (c) =>
-              `<button class="seg-btn${state.category === c.id ? " is-active" : ""}" data-cat="${c.id}" role="tab">${c.label}</button>`
-          )
-          .join("")}
+      <div id="groupBar" class="group-bar" role="tablist" aria-label="${t("桌面标签")}">
+        ${renderGroupBarMarkup()}
       </div>
     `;
 
-    const segControl = document.getElementById("segControl")!;
-    segControl.querySelectorAll<HTMLButtonElement>(".seg-btn").forEach((btn) => {
+    const typeSeg = document.getElementById("typeSeg")!;
+    typeSeg.querySelectorAll<HTMLButtonElement>(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const nextCat = btn.dataset.cat ?? "all";
-        if (state.category === nextCat) return;
-        state.category = nextCat;
+        const nextType = (btn.dataset.type as ResultType) ?? "app";
+        if (state.typeTab === nextType) return;
+        state.typeTab = nextType;
         state.page = 0;
         state.selectedIdx = 0;
-        const sInput = document.getElementById("searchInput") as HTMLInputElement | null;
-        if (sInput) {
-          sInput.placeholder =
-            nextCat === "disk"
-              ? t("搜索已开启磁盘（如 D: / C:）中的文件...")
-              : t("搜索桌面应用、文件夹或拼音...");
-        }
-        updateSegThumb(segControl, "segThumb", `[data-cat="${nextCat}"]`);
-        void runBackendSearch({ useFlip: nextCat !== "disk" });
+        updateSegThumb(typeSeg, "typeSegThumb", `[data-type="${nextType}"]`);
+        void runBackendSearch({ useFlip: true });
       });
     });
+    const groupBar = document.getElementById("groupBar")!;
+    bindGroupBarEvents(groupBar);
     requestAnimationFrame(() =>
-      updateSegThumb(segControl, "segThumb", `[data-cat="${state.category}"]`)
+      updateSegThumb(typeSeg, "typeSegThumb", `[data-type="${state.typeTab}"]`)
     );
   } else {
     const folder = state.snapshot.folders.find((f) => f.id === state.activeView);
@@ -1130,7 +2021,9 @@ function renderStageHeader() {
       } else {
         searchDebounceTimer = window.setTimeout(() => {
           searchDebounceTimer = null;
-          void runBackendSearch({ useFlip: false });
+          // Desktop results render immediately; disk-index scans wait out a longer
+          // debounce so fast typing doesn't stack full-drive scans per keystroke.
+          void runBackendSearch({ useFlip: false }, 120);
         }, 36);
       }
     };
@@ -1172,60 +2065,88 @@ function updateSegThumb(container: HTMLElement, thumbId: string, activeSelector:
 // =========================================================================
 // Backend Search + Spatial 5x4 Paged Grid + Real JS FLIP
 // =========================================================================
-function driveItemToSearchResult(d: DriveSearchItem): SearchResult {
-  const shortDir = d.dir.length > 26 ? `${d.drive}:\\…\\${d.dir.split("\\").slice(-2).join("\\")}` : d.dir;
-  return {
-    id: d.id,
-    name: d.name,
-    rawName: d.name,
-    path: d.path,
-    kind: d.isDir ? "folder" : "file",
-    ext: d.ext,
-    category: "disk",
-    tilt: 0,
-    iconUrl: "",
-    badgeColor: d.badgeColor,
-    folderColor: d.isDir ? "#3B82F6" : undefined,
-    folderDark: d.isDir ? "#2563EB" : undefined,
-    folderStamp: d.isDir ? "doc" : undefined,
-    pinned: false,
-    launchCount: 0,
-    lastLaunched: 0,
-    modTime: 0,
-    size: 0,
-    isPublic: false,
-    isNew: false,
-    parentFolder: shortDir,
-    parentColor: d.badgeColor,
-    useNativeIcon: false,
-    score: d.score,
-    highlightFrom: d.highlightFrom,
-    highlightTo: d.highlightTo,
-  };
+function backendSearchCategory(): string {
+  if (state.activeView !== "all") return "all";
+  if (state.category !== "all") return state.category;
+  // Empty query on the folder tab: ask the engine for its folder pool so top-level desktop folders appear.
+  if (state.typeTab === "folder" && !state.query.trim()) return "folder";
+  return "all";
 }
 
-async function runBackendSearch(opts: { useFlip?: boolean; stagger?: boolean; slideDir?: -1 | 0 | 1 } = {}) {
-  const seq = ++searchSeq;
-  if (state.activeView === "all" && state.category === "disk") {
-    const res = await deskApi.searchDrives(state.query, 100);
-    if (seq !== searchSeq) return;
-    state.diskTotal = res.total ?? 0;
-    state.diskDurationMs = res.durationMs ?? 0;
-    state.results = (res.items ?? []).map(driveItemToSearchResult);
-    const pages = totalGridPages();
-    if (state.page >= pages) state.page = Math.max(0, pages - 1);
-    renderGrid({ ...opts, useFlip: false });
-    renderFooter();
-    return;
-  }
+type BackendSearchOpts = { useFlip?: boolean; stagger?: boolean; slideDir?: -1 | 0 | 1 };
 
-  const res = await deskApi.search(state.activeView, state.category, state.query);
+async function mergeDriveSearch(
+  seq: number,
+  desktopResults: SearchResult[],
+  typeTab: ResultType,
+  needsIdentity: boolean,
+  query: string,
+  opts: BackendSearchOpts
+) {
+  const driveRes = await deskApi.searchDrives(query, DRIVE_RESULT_LIMIT, needsIdentity);
   if (seq !== searchSeq) return;
-  state.results = res.items ?? [];
+  state.drivePending = false;
+  state.driveMerged = true;
+  state.results = mergeDriveResults(desktopResults, driveRes, typeTab);
   const pages = totalGridPages();
   if (state.page >= pages) state.page = Math.max(0, pages - 1);
   renderGrid(opts);
   renderFooter();
+}
+
+async function runBackendSearch(opts: BackendSearchOpts = {}, driveDelayMs = 0) {
+  const seq = ++searchSeq;
+  if (driveSearchTimer !== null) {
+    window.clearTimeout(driveSearchTimer);
+    driveSearchTimer = null;
+  }
+  state.drivePending = false;
+  const isAll = state.activeView === "all";
+  const typeTab = state.typeTab;
+  const query = state.query;
+  const searchDrives = shouldSearchDrives({
+    activeView: state.activeView,
+    group: state.category,
+    query,
+    drives: state.drives,
+  });
+  // Desktop search runs first: app identity (PE version info, file IDs) is only
+  // worth reading from the drive top-K when a matched desktop app could collide
+  // with it. File/folder tabs and desktop-only queries skip that work entirely.
+  const res = await deskApi.search(state.activeView, backendSearchCategory(), query);
+  if (seq !== searchSeq) return;
+
+  let desktopResults = res.items ?? [];
+  if (isAll) {
+    desktopResults = filterDesktopResultsByType(desktopResults, typeTab);
+  }
+  const needsIdentity =
+    isAll && typeTab === "app" && desktopResults.some((item) => Boolean(item.app));
+
+  const showDesktop = () => {
+    state.driveMerged = searchDrives;
+    state.results = desktopResults;
+    const pages = totalGridPages();
+    if (state.page >= pages) state.page = Math.max(0, pages - 1);
+    renderGrid(opts);
+    renderFooter();
+  };
+
+  if (!searchDrives) {
+    showDesktop();
+    return;
+  }
+  if (driveDelayMs > 0) {
+    // Render desktop matches now; disk-index results join after the slower debounce.
+    state.drivePending = true;
+    showDesktop();
+    driveSearchTimer = window.setTimeout(() => {
+      driveSearchTimer = null;
+      void mergeDriveSearch(seq, desktopResults, typeTab, needsIdentity, query, opts);
+    }, driveDelayMs);
+    return;
+  }
+  await mergeDriveSearch(seq, desktopResults, typeTab, needsIdentity, query, opts);
 }
 
 function currentPageSize(): number {
@@ -1476,24 +2397,38 @@ function renderGrid({
   if (pageItems.length === 0) {
     renderedPageItems.clear();
     let hint: string;
-    if (state.activeView === "all" && state.category === "disk") {
-      if (!state.query) {
-        const readySummary = state.drives
-          .filter((d) => d.enabled)
-          .map((d) =>
-            d.state === "indexing"
-              ? `${d.root} (${t("正在建立索引…")})`
-              : `${d.root} (${formatCompactCount(d.fileCount)})`
-          )
-          .join(" · ");
-        hint = `${readySummary ? readySummary + " — " : ""}${t("输入文件名或“目录 文件名”多关键词极速检索")}`;
-      } else {
-        hint = t("未找到匹配的磁盘文件，试试缩短关键词或确认盘符已完成索引");
-      }
+    if (!state.query.trim()) {
+      hint =
+        state.category === "all"
+          ? t("当前分类下暂无桌面项目")
+          : state.category.startsWith("tag:")
+            ? t("自定义标签暂未接入归类存储，归入后这里会显示对应桌面项目")
+            : t("该标签下暂无桌面项目");
+    } else if (state.drivePending) {
+      hint = t("正在搜索磁盘索引...");
+    } else if (
+      shouldSearchDrives({
+        activeView: state.activeView,
+        group: state.category,
+        query: state.query,
+        drives: state.drives,
+      })
+    ) {
+      hint = t("没有找到匹配的桌面项目或磁盘内容，试试缩短关键词或检查盘符索引");
+    } else if (
+      state.activeView === "all" &&
+      state.category === "all" &&
+      state.drives.some((d) => d.enabled && d.state === "indexing")
+    ) {
+      hint = t("暂未找到匹配的桌面项目；磁盘索引建立中，完成后会一并搜索");
+    } else if (
+      state.activeView === "all" &&
+      state.category === "all" &&
+      state.drives.some((d) => d.enabled && d.state === "error")
+    ) {
+      hint = t("暂未找到匹配的桌面项目；磁盘索引暂不可用，请在磁盘索引设置中检查");
     } else {
-      hint = state.query
-        ? t("没有找到匹配的桌面磁贴，试试输入拼音首字母（如 wx / fs / bgw / vsc）")
-        : t("当前分类下暂无桌面项目");
+      hint = t("没有找到匹配的桌面磁贴，试试输入拼音首字母（如 wx / fs / bgw / vsc）");
     }
     grid.innerHTML = `<div class="empty-state">${kubaiIcon("sparkles", 24)}<span>${escapeHtml(hint)}</span></div>`;
     return;
@@ -1515,11 +2450,18 @@ function renderGrid({
   renderedPageItems.clear();
 
   const frag = document.createDocumentFragment();
+  const mergedSources = state.activeView === "all" && state.driveMerged;
   pageItems.forEach((item, idx) => {
     renderedPageItems.set(item.id, item);
-    const hasSubtag = state.activeView === "all" && Boolean(item.parentFolder);
+    const sourceLabel = item.category === "disk" ? t("已索引磁盘") : t("桌面");
+    const tagText = mergedSources
+      ? item.parentFolder
+        ? `${sourceLabel} · ${item.parentFolder}`
+        : sourceLabel
+      : item.parentFolder;
+    const hasSubtag = state.activeView === "all" && Boolean(tagText);
     const isSelected = idx === state.selectedIdx && Boolean(state.query);
-    const cardKey = `${iconRenderKey}:${hasSubtag ? "1" : "0"}:${item.modTime}:${item.pinned ? "1" : "0"}:${item.isNew ? "1" : "0"}:${item.folderColor || ""}:${item.folderBadge || ""}`;
+    const cardKey = `${iconRenderKey}:${hasSubtag ? "1" : "0"}:${mergedSources ? "m" : "n"}:${item.modTime}:${item.pinned ? "1" : "0"}:${item.isNew ? "1" : "0"}:${item.folderColor || ""}:${item.folderBadge || ""}`;
 
     let card = existingCards.get(item.id);
     if (card && card.dataset.renderKey === cardKey && !stagger) {
@@ -1550,7 +2492,7 @@ function renderGrid({
       : "";
 
     const parentTag = hasSubtag
-      ? `<span class="magnet-subtag" title="${escapeAttr(item.parentFolder!)}"><span class="magnet-subtag-dot" style="background:${escapeAttr(item.parentColor || "#64748B")};"></span>${escapeHtml(item.parentFolder!)}</span>`
+      ? `<span class="magnet-subtag" title="${escapeAttr(tagText!)}"><span class="magnet-subtag-dot" style="background:${escapeAttr(item.parentColor || "#64748B")};"></span>${escapeHtml(tagText!)}</span>`
       : "";
 
     card.innerHTML = `
@@ -1672,10 +2614,15 @@ function renderFooter() {
     </button>
   `;
 
-  const totalText =
-    state.activeView === "all" && state.category === "disk" && state.query
-      ? `${t("共")} ${state.diskTotal} ${t("项")} · ${state.diskDurationMs.toFixed(1)}ms`
-      : `${t("共")} ${state.results.length} ${t("项")}`;
+  const driveSearchActive = shouldSearchDrives({
+    activeView: state.activeView,
+    group: state.category,
+    query: state.query,
+    drives: state.drives,
+  });
+  const totalText = `${t("共")} ${state.results.length} ${t("项")}${
+    driveSearchActive ? ` · ${t("已搜索磁盘索引")}` : ""
+  }`;
 
   const leftHint = `
     <div class="footer-left">
@@ -2328,8 +3275,8 @@ function setPanelVisible(open: boolean) {
   }
   requestAnimationFrame(() => {
     updateRailActivePill();
-    const seg = document.getElementById("segControl");
-    if (seg) updateSegThumb(seg, "segThumb", `[data-cat="${state.category}"]`);
+    const seg = document.getElementById("typeSeg");
+    if (seg) updateSegThumb(seg, "typeSegThumb", `[data-type="${state.typeTab}"]`);
     const sSeg = document.getElementById("settingsSeg");
     if (sSeg) updateSegThumb(sSeg, "settingsSegThumb", `[data-tab="${state.settingsTab}"]`);
   });
@@ -2356,8 +3303,8 @@ function bindGlobalEvents() {
   if (typeof ResizeObserver !== "undefined") {
     const ro = new ResizeObserver(() => {
       updateRailActivePill();
-      const seg = document.getElementById("segControl");
-      if (seg) updateSegThumb(seg, "segThumb", `[data-cat="${state.category}"]`);
+      const seg = document.getElementById("typeSeg");
+      if (seg) updateSegThumb(seg, "typeSegThumb", `[data-type="${state.typeTab}"]`);
       const sSeg = document.getElementById("settingsSeg");
       if (sSeg) updateSegThumb(sSeg, "settingsSegThumb", `[data-tab="${state.settingsTab}"]`);
     });
@@ -2443,8 +3390,8 @@ function bindGlobalEvents() {
 
   window.addEventListener("resize", () => {
     updateRailActivePill();
-    const seg = document.getElementById("segControl");
-    if (seg) updateSegThumb(seg, "segThumb", `[data-cat="${state.category}"]`);
+    const seg = document.getElementById("typeSeg");
+    if (seg) updateSegThumb(seg, "typeSegThumb", `[data-type="${state.typeTab}"]`);
   });
 
   window.addEventListener("keydown", (e) => {
@@ -2584,16 +3531,13 @@ async function boot() {
     }
   });
   deskApi.onDriveIndexUpdated((drives) => {
-    const prevHad = state.drives.some((d) => d.enabled);
+    const prevReady = readyDriveLetters(state.drives).join("|");
     state.drives = drives ?? [];
-    const nowHas = state.drives.some((d) => d.enabled);
+    const nextReady = readyDriveLetters(state.drives).join("|");
     if (state.activeView === "__settings__" && state.settingsTab === "drives") {
       renderDriveSettingsPanel();
     } else if (state.activeView === "all") {
-      if (prevHad !== nowHas) {
-        renderStageHeader();
-      }
-      if (state.category === "disk") {
+      if (prevReady !== nextReady && state.query.trim() && state.category === "all") {
         void runBackendSearch({ useFlip: false });
       }
     }

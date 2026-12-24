@@ -88,7 +88,7 @@
 | **Game-Aware Hotkeys** | One customizable shortcut toggles open/close in Desktop-only or Global mode. Global mode automatically passes keys through during fullscreen or active game windows. |
 | **256×256 HiDPI Stickers** | Pre-bakes 256×256 white-bordered 3D magnet stickers (auto-stripping hollow Explorer boxes around legacy small icons), or switch to crisp Native icons anytime. |
 | **Zero-Scrollbar Workspace** | 5×4 paged grid with wheel, keyboard, and capsule navigation, a compact two-row inbox for newly added desktop items, and right-click system tools for This PC, Explorer, and Recycle Bin. |
-| **Opt-In `mmap` Drive Index & Extreme Low RAM** | Off by default for zero overhead and zero admin/UAC required. Enable `C:` / `D:` per drive under **Preferences → Drives** for a disk-backed `mmap` index with live subtree watching and a dedicated **Disk** tab; hiding suspends the page and trims the entire process tree, and 45-second idle WebView sleep drops standby RAM to **~0.6 MB**. |
+| **Opt-In `mmap` Drive Index & Extreme Low RAM** | Off by default for zero overhead and zero admin/UAC required. Enable `C:` / `D:` per drive under **Preferences → Drives** for a disk-backed `mmap` index with live subtree watching. Once ready, indexed matches are blended into **All** results instead of occupying a separate tab; when indexing is off or still building, only desktop items appear. Hiding suspends the page and trims the entire process tree, and 45-second idle WebView sleep drops standby RAM to **~0.6 MB**. |
 | **Bilingual & In-App Updates** | Instant **简体中文 / English** switching across the UI and tray menu, plus SHA-256 verified background updates straight from GitHub Releases. |
 
 <br>

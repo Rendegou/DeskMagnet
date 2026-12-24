@@ -53,6 +53,7 @@ export interface DesktopItem {
   parentColor?: string;
   parentId?: string;
   useNativeIcon: boolean;
+  app?: Identity;
 }
 
 export interface DriveSearchItem {
@@ -67,6 +68,8 @@ export interface DriveSearchItem {
   score: number;
   highlightFrom: number;
   highlightTo: number;
+  app?: Identity;
+  helper?: boolean;
 }
 
 export interface DriveSearchResponse {
@@ -115,6 +118,13 @@ export type HotkeyScope = string;
 
 export type IconStyle = string;
 
+export interface Identity {
+  fileIds?: string[];
+  paths?: string[];
+  installRoots?: string[];
+  productKeys?: string[];
+}
+
 export type ItemKind = string;
 
 export interface RecycleBinInfo {
@@ -159,6 +169,7 @@ export interface SearchResult {
   parentColor?: string;
   parentId?: string;
   useNativeIcon: boolean;
+  app?: Identity;
   score: number;
   highlightFrom: number;
   highlightTo: number;
@@ -242,7 +253,7 @@ export const Desk = {
   revealPath: bind<[string], void>("Desk.RevealPath", (path: string) => [path]),
   runSystemAction: bind<[string], void>("Desk.RunSystemAction", (action: string) => [action]),
   search: bind<[string, string, string], SearchResponse>("Desk.Search", (view: string, category: string, query: string) => [view, category, query]),
-  searchDrives: bind<[string, number], DriveSearchResponse>("Desk.SearchDrives", (query: string, limit: number) => [query, limit]),
+  searchDrives: bind<[string, number, boolean], DriveSearchResponse>("Desk.SearchDrives", (query: string, limit: number, enrich: boolean) => [query, limit, enrich]),
   setDriveEnabled: bind<[string, boolean], DriveStatus[]>("Desk.SetDriveEnabled", (letter: string, enabled: boolean) => [letter, enabled]),
   setFolderStyle: bind<[string, string, string], void>("Desk.SetFolderStyle", (id: string, badge: string, color: string) => [id, badge, color]),
   setHotkeyRecording: bind<[boolean], void>("Desk.SetHotkeyRecording", (active: boolean) => [active]),

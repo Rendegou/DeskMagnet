@@ -150,11 +150,11 @@ func (s *DeskService) RebuildDriveIndex(letter string) {
 	}
 }
 
-func (s *DeskService) SearchDrives(query string, limit int) driveindex.DriveSearchResponse {
+func (s *DeskService) SearchDrives(query string, limit int, enrich bool) driveindex.DriveSearchResponse {
 	if s.app.drives == nil {
 		return driveindex.DriveSearchResponse{Items: []driveindex.DriveSearchItem{}, Query: query}
 	}
-	return s.app.drives.Search(query, limit)
+	return s.app.drives.Search(query, limit, enrich)
 }
 
 func (s *DeskService) OpenPath(path string) error {

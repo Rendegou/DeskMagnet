@@ -1,3 +1,12 @@
+/* Bundled Latin UI face (subset, 48 KB). CJK falls through to Noto Sans SC / YaHei. */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("../assets/inter-latin.woff2") format("woff2");
+}
+
 /* =========================================================================
    DeskMagnet · 纯哑光建筑中性色 + 严格 2 / √2 几何距离系统 + 零滚动条舞台
    ========================================================================= */
@@ -134,7 +143,9 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden !important;
-  font-family: "Inter", "PingFang SC", "Segoe UI Variable", "Microsoft YaHei UI", system-ui, sans-serif;
+  font-family: "Inter", "Noto Sans SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  letter-spacing: -0.006em;
+  font-variant-numeric: tabular-nums;
   background: transparent;
   color: var(--text-primary);
   user-select: none;
@@ -162,6 +173,13 @@ button {
   border: none;
   cursor: pointer;
   outline: none;
+}
+
+input,
+textarea,
+select {
+  font-family: inherit;
+  letter-spacing: inherit;
 }
 
 /* =========================================================================
@@ -501,8 +519,8 @@ body.is-open .island-shell {
   background: var(--island-bg);
   border: var(--r2) solid var(--input-border);
   color: var(--text-primary);
-  font-size: var(--r2-7);
-  font-weight: 700;
+  font-size: 10px;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -539,7 +557,7 @@ body.is-open .island-shell {
 }
 
 .rail-item-title {
-  font-size: var(--r2-9);
+  font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
   white-space: nowrap;
@@ -552,7 +570,7 @@ body.is-open .island-shell {
 }
 
 .rail-item-badge {
-  font-size: var(--r2-8);
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
@@ -799,6 +817,8 @@ body.is-open .island-shell {
 
 .stage-header {
   --app-region: drag;
+  position: relative;
+  z-index: 15;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -807,6 +827,400 @@ body.is-open .island-shell {
   height: var(--u44);
   flex-shrink: 0;
   min-width: 0;
+}
+
+/* 方案二：两行式桌面舞台顶栏 —— 搜索 + 类型分段（应用 / 文件 / 文件夹） + 桌面分组胶囊 */
+.stage-header.has-tabs {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: var(--u8);
+  height: auto;
+  margin-bottom: var(--u10);
+}
+
+.stage-header-row {
+  --app-region: drag;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--u10);
+  height: var(--u44);
+  min-width: 0;
+}
+
+.stage-header-row .search-box {
+  flex: 1 1 340px;
+  max-width: 360px;
+}
+
+.group-bar {
+  --app-region: no-drag;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--u4);
+  height: var(--u30);
+  min-width: 0;
+  padding-left: var(--u2);
+}
+
+/* 磁吸拖动时的轨道微光 */
+.group-bar.is-tag-dragging-magnet::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: var(--u28);
+  transform: translateY(-50%);
+  border-radius: var(--pill);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(167, 139, 250, 0.09) 16%,
+    rgba(167, 139, 250, 0.13) 50%,
+    rgba(167, 139, 250, 0.09) 84%,
+    transparent
+  );
+  pointer-events: none;
+  animation: magnetTrackIn 0.3s ease both;
+}
+
+@keyframes magnetTrackIn {
+  from {
+    opacity: 0;
+    transform: translateY(-50%) scaleX(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-50%) scaleX(1);
+  }
+}
+
+body.is-tag-dragging,
+body.is-tag-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+.group-pill {
+  position: relative;
+  height: var(--u28);
+  padding: 0 var(--u10);
+  border-radius: var(--pill);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--u6);
+  font-size: var(--u12);
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease,
+    opacity 0.16s ease;
+}
+
+.group-pill {
+  touch-action: none;
+  -webkit-user-drag: none;
+}
+
+.group-pill:not(.is-all) {
+  cursor: grab;
+}
+
+.group-pill:not(.is-all):active {
+  cursor: grabbing;
+}
+
+.group-pill:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+.group-pill.is-active {
+  background: var(--surface-elevated);
+  box-shadow: var(--rail-active-shadow);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* 磁吸插槽：原位显示紫色虚线槽 */
+.group-pill.is-source,
+.group-pill.is-source.is-active {
+  opacity: 1;
+  background: rgba(167, 139, 250, 0.07);
+  box-shadow:
+    inset 0 0 0 1px rgba(167, 139, 250, 0.46),
+    inset 0 0 14px rgba(167, 139, 250, 0.12);
+  color: transparent;
+}
+
+.group-pill.is-source .group-dot {
+  opacity: 0.2;
+}
+
+/* 磁吸浮层：保持水平、带紫色光晕的悬浮副本 */
+.group-ghost.group-pill {
+  position: fixed !important;
+  left: 0 !important;
+  top: 0 !important;
+  margin: 0 !important;
+  z-index: 9999;
+  pointer-events: none !important;
+  cursor: grabbing !important;
+  opacity: 1 !important;
+  background: var(--surface-elevated) !important;
+  color: var(--text-primary) !important;
+  font-weight: 600 !important;
+  box-shadow:
+    0 16px 34px rgba(0, 0, 0, 0.42),
+    0 0 0 1px rgba(167, 139, 250, 0.48),
+    0 0 0 6px rgba(167, 139, 250, 0.08),
+    0 0 34px rgba(167, 139, 250, 0.16) !important;
+  transition: none !important;
+  will-change: transform;
+  transform-origin: 50% 50%;
+}
+
+.group-ripple {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: 1px solid currentColor;
+  pointer-events: none;
+  opacity: 0;
+}
+
+
+.group-dot {
+  width: var(--u6);
+  height: var(--u6);
+  border-radius: var(--pill);
+  flex-shrink: 0;
+}
+
+.group-add-btn {
+  width: var(--u24);
+  height: var(--u24);
+  margin-left: var(--u2);
+  border-radius: var(--pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--rail-bg);
+  color: var(--text-muted);
+  font-size: var(--u16);
+  font-weight: 400;
+  line-height: 1;
+  flex-shrink: 0;
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease,
+    transform 0.22s var(--spring-pop);
+}
+
+.group-add-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+  transform: translateY(calc(var(--u2) * -1));
+}
+
+.group-add-btn.is-open {
+  transform: rotate(45deg);
+  color: #A78BFA;
+  background: rgba(167, 139, 250, 0.11);
+  box-shadow: inset 0 0 0 1px rgba(167, 139, 250, 0.38);
+}
+
+.group-add-btn.is-open:hover {
+  transform: rotate(45deg) scale(1.08);
+  color: #C4B5FD;
+  background: rgba(167, 139, 250, 0.16);
+}
+
+/* =========================================================================
+   新建标签浮卡（02 浮卡飞出 · 色点版）
+   ========================================================================= */
+.tag-creator {
+  --app-region: no-drag;
+  position: absolute;
+  top: calc(100% + var(--u8));
+  left: 0;
+  z-index: 40;
+  width: min(340px, calc(100% - var(--u2)));
+  padding: var(--u12) var(--u14);
+  border-radius: var(--u18);
+  background: var(--surface-elevated);
+  border: var(--r2) solid var(--island-border);
+  box-shadow: 0 22px 46px rgba(18, 22, 30, 0.36), 0 6px 16px rgba(18, 22, 30, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: var(--u10);
+  transform-origin: top center;
+}
+
+.tag-creator-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tag-creator-kicker {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.tag-creator-esc {
+  height: var(--u22);
+  padding: 0 var(--u8);
+  border-radius: var(--pill);
+  font-size: var(--u10);
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--surface-hover);
+  border: var(--r2) solid var(--rail-divider);
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+.tag-creator-esc:hover {
+  color: var(--text-primary);
+  background: var(--surface-active);
+}
+
+.tag-creator-row {
+  display: flex;
+  align-items: center;
+  gap: var(--u8);
+  min-width: 0;
+}
+
+.tag-creator-dot {
+  flex: none;
+  width: var(--u12);
+  height: var(--u12);
+  padding: 0;
+  border-radius: var(--pill);
+  background: var(--c);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 22%, transparent);
+  cursor: pointer;
+  transition: transform 0.22s var(--spring-pop);
+}
+
+.tag-creator-dot:hover {
+  transform: scale(1.28);
+}
+
+.tag-creator-input {
+  flex: 1;
+  min-width: 0;
+  height: var(--u30);
+  padding: 0 var(--u10);
+  border-radius: var(--pill);
+  background: var(--rail-bg);
+  border: var(--r2) solid var(--input-border);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.18s ease;
+}
+
+.tag-creator-input::placeholder {
+  color: var(--text-muted);
+}
+
+.tag-creator-input:focus {
+  border-color: var(--text-muted);
+}
+
+.tag-creator-submit {
+  flex: none;
+  height: var(--u28);
+  padding: 0 var(--u12);
+  border-radius: var(--pill);
+  background: var(--accent-solid);
+  color: var(--accent-fg);
+  font-size: 12px;
+  font-weight: 600;
+  transition: transform 0.22s var(--spring-pop), opacity 0.18s ease;
+}
+
+.tag-creator-submit:hover {
+  transform: translateY(-1px);
+}
+
+.tag-creator-submit:active {
+  transform: scale(0.94);
+}
+
+.tag-creator-palette {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--u6);
+  padding: var(--u2) var(--u2) 0;
+}
+
+.creator-chip {
+  flex: none;
+  width: var(--u20);
+  height: var(--u20);
+  padding: 0;
+  border-radius: var(--pill);
+  background: var(--chip-bg);
+  border: var(--u2) solid rgba(255, 255, 255, 0.72);
+  box-shadow: 0 var(--u2) 0 var(--chip-dark), 0 var(--u4) 6px rgba(0, 0, 0, 0.24);
+  transition: transform 0.24s var(--spring-pop), box-shadow 0.2s ease;
+}
+
+.creator-chip:hover {
+  transform: translateY(-2px) scale(1.14);
+}
+
+.creator-chip.is-active {
+  transform: scale(1.16);
+  box-shadow: 0 var(--u2) 0 var(--chip-dark), 0 0 0 2px var(--surface-elevated), 0 0 0 3.5px var(--text-primary);
+}
+
+.tag-fly-chip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 9999;
+  height: var(--u28);
+  padding: 0 var(--u10);
+  border-radius: var(--pill);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--u6);
+  font-size: var(--u12);
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--surface-elevated);
+  white-space: nowrap;
+  pointer-events: none;
+  will-change: transform, opacity;
+  box-shadow:
+    0 14px 30px rgba(0, 0, 0, 0.4),
+    0 0 0 1px color-mix(in srgb, var(--c) 44%, transparent),
+    0 0 24px color-mix(in srgb, var(--c) 16%, transparent);
+}
+
+.tag-spark {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 9998;
+  border-radius: var(--pill);
+  pointer-events: none;
+  will-change: transform, opacity;
 }
 
 /* 搜索胶囊 */
@@ -840,7 +1254,7 @@ body.is-open .island-shell {
   background: transparent;
   border: none;
   outline: none;
-  font-size: var(--r2-9);
+  font-size: 13px;
   color: var(--text-primary);
 }
 
@@ -983,7 +1397,7 @@ body.is-open .island-shell {
 }
 
 .folder-count-pill {
-  font-size: var(--r2-8);
+  font-size: 12px;
   font-weight: 600;
   padding: var(--u2) var(--u8);
   border-radius: var(--pill);
@@ -1111,7 +1525,7 @@ body.is-open .island-shell {
   background: rgba(239, 100, 97, 0.14);
   color: #EF6461;
   font-size: var(--u10);
-  font-weight: 700;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   white-space: nowrap;
@@ -1121,7 +1535,7 @@ body.is-open .island-shell {
 .inbox-name {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: var(--r2-9);
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
   white-space: nowrap;
@@ -1139,7 +1553,7 @@ body.is-open .island-shell {
 }
 
 .inbox-row-label {
-  font-size: var(--r2-8);
+  font-size: 12px;
   color: var(--text-muted);
   white-space: nowrap;
   margin-right: var(--u4);
@@ -1151,7 +1565,7 @@ body.is-open .island-shell {
   border-radius: var(--pill);
   background: var(--rail-bg);
   color: var(--text-secondary);
-  font-size: var(--r2-8);
+  font-size: 12px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -1214,7 +1628,7 @@ body.is-open .island-shell {
   background: var(--rail-bg);
   border: var(--r2) solid var(--input-border);
   color: var(--text-secondary);
-  font-size: var(--r2-8);
+  font-size: 12px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -1243,8 +1657,8 @@ body.is-open .island-shell {
   background: rgba(239, 100, 97, 0.12);
   border: var(--r2) solid rgba(239, 100, 97, 0.24);
   color: #EF6461;
-  font-size: var(--r2-8);
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   gap: var(--u6);
@@ -1426,7 +1840,7 @@ body.is-open .island-shell {
   border-radius: var(--pill);
   background: var(--rail-bg);
   color: var(--text-muted);
-  font-size: var(--r2-7);
+  font-size: 10px;
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
@@ -1466,7 +1880,7 @@ body.is-open .island-shell {
   gap: var(--u8);
   text-align: center;
   color: var(--text-muted);
-  font-size: var(--r2-9);
+  font-size: 13px;
 }
 
 /* =========================================================================
@@ -1492,7 +1906,7 @@ body.is-open .island-shell {
 }
 
 .footer-hint {
-  font-size: var(--r2-8);
+  font-size: 12px;
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
@@ -1511,7 +1925,7 @@ body.is-open .island-shell {
   background: var(--rail-bg);
   border: var(--r2) solid var(--input-border);
   color: var(--text-secondary);
-  font-size: var(--r2-8);
+  font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -1592,7 +2006,7 @@ body.is-open .island-shell {
 }
 
 .pager-counter {
-  font-size: var(--r2-8);
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
@@ -1604,6 +2018,12 @@ body.is-open .island-shell {
 /* 容器自适应：随主舞台实际宽度自动收紧间距与次要元素，杜绝文字换行与硬编码宽度挤压 */
 @container stage (max-width: 680px) {
   .seg-btn {
+    padding: 0 var(--u8);
+  }
+  .stage-header-row .search-box {
+    max-width: 300px;
+  }
+  .group-pill {
     padding: 0 var(--u8);
   }
   .kbd-chip-extra,
@@ -1695,7 +2115,7 @@ body.is-open .island-shell {
 }
 
 .setting-sub-desc {
-  font-size: var(--r2-8);
+  font-size: 12px;
   color: var(--text-secondary);
   line-height: 1.3;
 }
@@ -1734,19 +2154,19 @@ body.is-open .island-shell {
 }
 
 .setting-title {
-  font-size: var(--r2-9);
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
 }
 
 .setting-desc {
-  font-size: var(--r2-8);
+  font-size: 12px;
   color: var(--text-secondary);
   line-height: 1.35;
 }
 
 .setting-error {
-  font-size: var(--r2-8);
+  font-size: 12px;
   color: var(--danger-fg);
   font-weight: 500;
 }
@@ -1770,7 +2190,7 @@ body.is-open .island-shell {
   align-items: center;
   justify-content: center;
   gap: var(--u8);
-  font-size: var(--r2-9);
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
   white-space: nowrap;
@@ -1804,7 +2224,7 @@ body.is-open .island-shell {
 }
 
 .preset-label {
-  font-size: var(--r2-8);
+  font-size: 12px;
   color: var(--text-muted);
   margin-right: var(--u2);
 }
@@ -1815,7 +2235,7 @@ body.is-open .island-shell {
   border-radius: var(--pill);
   background: var(--rail-bg);
   color: var(--text-secondary);
-  font-size: var(--r2-8);
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
@@ -1920,7 +2340,7 @@ body.is-open .island-shell {
 }
 
 .settings-version {
-  font-size: var(--r2-8);
+  font-size: 12px;
   color: var(--text-muted);
 }
 
@@ -2020,7 +2440,7 @@ body.is-open .island-shell {
 }
 
 .drive-name {
-  font-size: var(--r2-9);
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
   white-space: nowrap;
@@ -2029,7 +2449,7 @@ body.is-open .island-shell {
 }
 
 .drive-cap {
-  font-size: var(--r2-8);
+  font-size: 12px;
   color: var(--text-muted);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -2037,7 +2457,7 @@ body.is-open .island-shell {
 }
 
 .drive-status-line {
-  font-size: var(--r2-8);
+  font-size: 12px;
   color: var(--text-secondary);
   display: inline-flex;
   align-items: center;
@@ -2168,7 +2588,7 @@ body.is-open .island-shell {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: var(--r2-8);
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
 }
@@ -2195,7 +2615,7 @@ body.is-open .island-shell {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: var(--r2-8);
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
 }

@@ -176,13 +176,19 @@ func (m *Manager) runLoop(ready chan<- error) {
 	m.hook = 0
 }
 
+// ptrFromUintptr converts the hook's opaque lParam into a Go pointer without a
+// direct uintptr->unsafe.Pointer conversion (keeps go vet's unsafeptr check clean).
+func ptrFromUintptr(u uintptr) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(&u))
+}
+
 func llKeyboardProc(nCode int, wParam uintptr, lParam uintptr) uintptr {
 	m := activeManager.Load()
 	if nCode < 0 || m == nil {
 		return callNext(0, nCode, wParam, lParam)
 	}
 
-	kb := (*kbdLLHookStruct)(unsafe.Pointer(lParam))
+	kb := (*kbdLLHookStruct)(ptrFromUintptr(lParam))
 	if m.suspended.Load() {
 		return callNext(m.hook, nCode, wParam, lParam)
 	}

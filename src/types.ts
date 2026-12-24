@@ -22,6 +22,13 @@ export interface Settings {
   indexSkipNoise: boolean;
 }
 
+export interface AppIdentity {
+  fileIds?: string[];
+  paths?: string[];
+  installRoots?: string[];
+  productKeys?: string[];
+}
+
 export interface DriveStatus {
   letter: string;
   root: string;
@@ -49,6 +56,8 @@ export interface DriveSearchItem {
   score: number;
   highlightFrom: number;
   highlightTo: number;
+  app?: AppIdentity;
+  helper?: boolean;
 }
 
 export interface DriveSearchResponse {
@@ -93,6 +102,7 @@ export interface DesktopItem {
   parentColor?: string;
   parentId?: string;
   useNativeIcon: boolean;
+  app?: AppIdentity;
 }
 
 export interface FolderEntry {

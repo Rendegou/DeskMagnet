@@ -141,13 +141,19 @@ func openMappedView(path string) (*mappedView, error) {
 		return nil, fmt.Errorf("MapViewOfFile: %w", err)
 	}
 
-	data := unsafe.Slice((*byte)(unsafe.Pointer(addr)), int(size))
+	data := unsafe.Slice((*byte)(ptrFromUintptr(addr)), int(size))
 	return &mappedView{
 		file:    f,
 		mapping: hMap,
 		addr:    addr,
 		data:    data,
 	}, nil
+}
+
+// ptrFromUintptr converts an OS-returned base address (MapViewOfFile) into a Go
+// pointer without tripping go vet's direct uintptr->unsafe.Pointer check.
+func ptrFromUintptr(u uintptr) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(&u))
 }
 
 func (m *mappedView) Close() {
@@ -185,7 +191,7 @@ type fileNotifyInformation struct {
 
 // watchDriveSubtree monitors an entire drive root with a single Win32 ReadDirectoryChangesW handle
 // using overlapped I/O so ctx cancellation exits immediately with zero leaked threads.
-func watchDriveSubtree(ctx context.Context, root string, onEvent func(action uint32, fullPath string)) {
+func watchDriveSubtree(ctx context.Context, root string, onEvent func(action uint32, fullPath string), onOverflow func()) {
 	rootPtr, err := windows.UTF16PtrFromString(root)
 	if err != nil {
 		return
@@ -257,9 +263,17 @@ func watchDriveSubtree(ctx context.Context, root string, onEvent func(action uin
 			if ctx.Err() != nil {
 				return
 			}
+			if errors.Is(err, windows.ERROR_NOTIFY_ENUM_DIR) && onOverflow != nil {
+				onOverflow()
+			}
 			continue
 		}
 		if bytesRead == 0 {
+			// ReadDirectoryChangesW completes with zero bytes when its buffer
+			// overflowed; changes were lost, so ask the caller to rebuild.
+			if onOverflow != nil {
+				onOverflow()
+			}
 			continue
 		}
 

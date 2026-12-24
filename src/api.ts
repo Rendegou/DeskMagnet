@@ -1,5 +1,12 @@
 import { isMyGo } from "mygo-runtime";
 import { Desk, events } from "./mygo";
+import {
+  previewDriveStatuses,
+  previewSearch,
+  previewSearchDrives,
+  previewSetDriveEnabled,
+  previewSnapshot,
+} from "./preview";
 import type {
   BootstrapPayload,
   DesktopSnapshot,
@@ -33,20 +40,14 @@ const FALLBACK_SETTINGS: Settings = {
 function createPreviewBootstrap(): BootstrapPayload {
   const dark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
   return {
-    snapshot: {
-      desktopPath: "C:\\Users\\Demo\\Desktop",
-      items: [],
-      folders: [],
-      totalCount: 0,
-      updatedAt: Date.now(),
-    },
+    snapshot: previewSnapshot(),
     settings: { ...FALLBACK_SETTINGS },
     theme: { mode: "system", resolved: dark ? "dark" : "light" },
     hotkeyActive: true,
     platform: "windows",
     appVersion: "1.1.3",
     folderColors: [],
-    drives: [],
+    drives: previewDriveStatuses(),
   };
 }
 
@@ -61,13 +62,13 @@ export const deskApi = {
   },
 
   async refresh(): Promise<DesktopSnapshot> {
-    if (!isMyGo()) return createPreviewBootstrap().snapshot;
+    if (!isMyGo()) return previewSnapshot();
     return (await Desk.refresh()) as unknown as DesktopSnapshot;
   },
 
   async search(view: string, category: string, query: string): Promise<SearchResponse> {
     if (!isMyGo()) {
-      return { items: [], total: 0, query, view, category };
+      return previewSearch(view, category, query);
     }
     return (await Desk.search(view, category, query)) as unknown as SearchResponse;
   },
@@ -197,12 +198,12 @@ export const deskApi = {
   },
 
   async getDriveStatuses(): Promise<DriveStatus[]> {
-    if (!isMyGo()) return [];
+    if (!isMyGo()) return previewDriveStatuses();
     return (await Desk.getDriveStatuses()) as unknown as DriveStatus[];
   },
 
   async setDriveEnabled(letter: string, enabled: boolean): Promise<DriveStatus[]> {
-    if (!isMyGo()) return [];
+    if (!isMyGo()) return previewSetDriveEnabled(letter, enabled);
     return (await Desk.setDriveEnabled(letter, enabled)) as unknown as DriveStatus[];
   },
 
@@ -211,11 +212,11 @@ export const deskApi = {
     return Desk.rebuildDriveIndex(letter);
   },
 
-  async searchDrives(query: string, limit = 100): Promise<DriveSearchResponse> {
+  async searchDrives(query: string, limit = 100, enrich = true): Promise<DriveSearchResponse> {
     if (!isMyGo()) {
-      return { items: [], total: 0, query, enabledDrives: [], durationMs: 0 };
+      return previewSearchDrives(query, limit);
     }
-    return (await Desk.searchDrives(query, limit)) as unknown as DriveSearchResponse;
+    return (await Desk.searchDrives(query, limit, enrich)) as unknown as DriveSearchResponse;
   },
 
   async openPath(path: string): Promise<void> {

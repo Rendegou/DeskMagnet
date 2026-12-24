@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -111,5 +112,113 @@ func TestMmapSearch100kEntriesSpeedAndSize(t *testing.T) {
 	}
 	if elapsed > 80*time.Millisecond {
 		t.Errorf("100k mmap search too slow: %v", elapsed)
+	}
+}
+
+func TestMappedIndexRefCountDefersUnmap(t *testing.T) {
+	dirs := []string{`D:/Work`}
+	entries := []rawEntry{{dirID: 0, name: "report-alpha.pdf"}}
+	idxPath := filepath.Join(t.TempDir(), "R.idx")
+	if _, err := writeIndexFile(idxPath, dirs, entries, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := openMappedIndex(idxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !idx.acquire() {
+		t.Fatal("acquire on open index should succeed")
+	}
+	// Manager drops its owner reference while a query pin is still held.
+	idx.Close()
+	if idx.closed.Load() {
+		t.Fatal("view must stay mapped while pinned")
+	}
+	cands, hits := idx.search([][]byte{[]byte("report")}, 10)
+	if hits != 1 || len(cands) != 1 {
+		t.Fatalf("pinned search failed: hits=%d cands=%+v", hits, cands)
+	}
+	idx.release()
+	if !idx.closed.Load() {
+		t.Fatal("view should be unmapped after the last release")
+	}
+	if idx.acquire() {
+		t.Fatal("closed index must reject new pins")
+	}
+}
+
+func TestMappedIndexConcurrentDeltaSearch(t *testing.T) {
+	dirs := []string{`D:/Work`}
+	entries := make([]rawEntry, 0, 64)
+	for i := range 64 {
+		entries = append(entries, rawEntry{dirID: 0, name: fmt.Sprintf("shared-file-%02d.txt", i)})
+	}
+	idxPath := filepath.Join(t.TempDir(), "C.idx")
+	if _, err := writeIndexFile(idxPath, dirs, entries, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := openMappedIndex(idxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 300 {
+			p := fmt.Sprintf(`D:/Work/shared-file-%02d.txt`, i%64)
+			if i%2 == 0 {
+				idx.recordAdd(`D:/Work/new-shared-file.txt`, false)
+			} else {
+				idx.recordRemove(p)
+			}
+		}
+	}()
+	for i := 0; i < 200; i++ {
+		cands, _ := idx.search([][]byte{[]byte("shared")}, 10)
+		for _, c := range cands {
+			if c.name == "" {
+				t.Fatal("empty candidate")
+			}
+			_ = strings.ToLower(c.path)
+		}
+	}
+	<-done
+}
+
+func TestMappedIndexHeapKeepsTopScores(t *testing.T) {
+	dirs := []string{`D:/Work`}
+	entries := []rawEntry{
+		{dirID: 0, name: "a-extra-long-name.txt"},
+		{dirID: 0, name: "a.txt"},
+		{dirID: 0, name: "alpha.txt"},
+		{dirID: 0, name: "beta-a.txt"},
+		{dirID: 0, name: "gamma-a.txt"},
+	}
+	idxPath := filepath.Join(t.TempDir(), "H.idx")
+	if _, err := writeIndexFile(idxPath, dirs, entries, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := openMappedIndex(idxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+
+	cands, hits := idx.search([][]byte{[]byte("a")}, 2)
+	if hits != 5 {
+		t.Fatalf("hits = %d, want 5", hits)
+	}
+	if len(cands) != 2 {
+		t.Fatalf("limit not respected: got %d candidates", len(cands))
+	}
+	if cands[0].name != "a.txt" {
+		t.Fatalf("exact match should rank first, got %+v", cands)
+	}
+	for i := 1; i < len(cands); i++ {
+		if cands[i].score > cands[i-1].score {
+			t.Fatalf("candidates not sorted by score desc: %+v", cands)
+		}
 	}
 }

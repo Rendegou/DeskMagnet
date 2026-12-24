@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"deskmagnet/internal/appidentity"
 	"deskmagnet/internal/config"
 )
 
@@ -28,34 +29,35 @@ const (
 // DesktopItem represents a single real shortcut, file, or folder on the user's Desktop
 // (or inside one of the Desktop's folders).
 type DesktopItem struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	RawName       string   `json:"rawName"`
-	Path          string   `json:"path"`
-	Kind          ItemKind `json:"kind"`
-	Ext           string   `json:"ext"`
-	Category      string   `json:"category"` // dev | ai | daily | game | file | folder
-	TargetPath    string   `json:"targetPath,omitempty"`
-	Description   string   `json:"description,omitempty"`
-	Tilt          float64  `json:"tilt"`
-	IconURL       string   `json:"iconUrl"`
-	BadgeColor    string   `json:"badgeColor"`
-	FolderColor   string   `json:"folderColor,omitempty"`
-	FolderDark    string   `json:"folderDark,omitempty"`
-	FolderStamp   string   `json:"folderStamp,omitempty"`
-	FolderBadge   string   `json:"folderBadge,omitempty"`
-	ItemCount     int      `json:"itemCount,omitempty"`
-	Pinned        bool     `json:"pinned"`
-	LaunchCount   int      `json:"launchCount"`
-	LastLaunched  int64    `json:"lastLaunched"`
-	ModTime       int64    `json:"modTime"`
-	Size          int64    `json:"size"`
-	IsPublic      bool     `json:"isPublic"`
-	IsNew         bool     `json:"isNew"`
-	ParentFolder  string   `json:"parentFolder,omitempty"`
-	ParentColor   string   `json:"parentColor,omitempty"`
-	ParentID      string   `json:"parentId,omitempty"`
-	UseNativeIcon bool     `json:"useNativeIcon"`
+	ID            string                `json:"id"`
+	Name          string                `json:"name"`
+	RawName       string                `json:"rawName"`
+	Path          string                `json:"path"`
+	Kind          ItemKind              `json:"kind"`
+	Ext           string                `json:"ext"`
+	Category      string                `json:"category"` // dev | ai | daily | game | file | folder
+	TargetPath    string                `json:"targetPath,omitempty"`
+	Description   string                `json:"description,omitempty"`
+	Tilt          float64               `json:"tilt"`
+	IconURL       string                `json:"iconUrl"`
+	BadgeColor    string                `json:"badgeColor"`
+	FolderColor   string                `json:"folderColor,omitempty"`
+	FolderDark    string                `json:"folderDark,omitempty"`
+	FolderStamp   string                `json:"folderStamp,omitempty"`
+	FolderBadge   string                `json:"folderBadge,omitempty"`
+	ItemCount     int                   `json:"itemCount,omitempty"`
+	Pinned        bool                  `json:"pinned"`
+	LaunchCount   int                   `json:"launchCount"`
+	LastLaunched  int64                 `json:"lastLaunched"`
+	ModTime       int64                 `json:"modTime"`
+	Size          int64                 `json:"size"`
+	IsPublic      bool                  `json:"isPublic"`
+	IsNew         bool                  `json:"isNew"`
+	ParentFolder  string                `json:"parentFolder,omitempty"`
+	ParentColor   string                `json:"parentColor,omitempty"`
+	ParentID      string                `json:"parentId,omitempty"`
+	UseNativeIcon bool                  `json:"useNativeIcon"`
+	App           *appidentity.Identity `json:"app,omitempty"`
 }
 
 // FolderEntry represents a top-level folder on the user's Desktop.
@@ -444,6 +446,23 @@ func buildDesktopItem(fullPath, rawName string, info os.FileInfo, isPublic bool,
 		category = autoCategorize(displayName, rawName, extRaw, sc, kind)
 	}
 
+	var appIdentity *appidentity.Identity
+	if kind == KindApp {
+		switch {
+		case extRaw == ".lnk":
+			target := strings.TrimSpace(sc.TargetPath)
+			// Only resolve plain relative paths (old-style shortcuts). Shell/URI
+			// targets such as `shell:AppsFolder\...` or `ms-settings:` must not be
+			// joined onto the shortcut directory.
+			if target != "" && !filepath.IsAbs(target) && !strings.Contains(target, ":") {
+				target = filepath.Join(filepath.Dir(fullPath), target)
+			}
+			appIdentity = appidentity.ReferenceIdentity(target, sc.IconLocation)
+		case extRaw == ".exe" || extRaw == ".com" || extRaw == ".msi":
+			appIdentity = appidentity.ForExecutable(fullPath)
+		}
+	}
+
 	return DesktopItem{
 		ID:            id,
 		Name:          displayName,
@@ -464,6 +483,7 @@ func buildDesktopItem(fullPath, rawName string, info os.FileInfo, isPublic bool,
 		Size:          info.Size(),
 		IsPublic:      isPublic,
 		UseNativeIcon: useNativeIcon,
+		App:           appIdentity,
 	}
 }
 

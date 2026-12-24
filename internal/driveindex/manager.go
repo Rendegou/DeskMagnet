@@ -5,14 +5,19 @@ package driveindex
 import (
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"deskmagnet/internal/appidentity"
 )
 
 // DriveStatus reports the UI-facing state of one fixed local drive.
@@ -33,17 +38,19 @@ type DriveStatus struct {
 
 // DriveSearchItem represents a single matched file or folder from an indexed local drive.
 type DriveSearchItem struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Path          string `json:"path"`
-	Dir           string `json:"dir"`
-	Drive         string `json:"drive"`
-	Ext           string `json:"ext"`
-	IsDir         bool   `json:"isDir"`
-	BadgeColor    string `json:"badgeColor"`
-	Score         int    `json:"score"`
-	HighlightFrom int    `json:"highlightFrom"`
-	HighlightTo   int    `json:"highlightTo"`
+	ID            string                `json:"id"`
+	Name          string                `json:"name"`
+	Path          string                `json:"path"`
+	Dir           string                `json:"dir"`
+	Drive         string                `json:"drive"`
+	Ext           string                `json:"ext"`
+	IsDir         bool                  `json:"isDir"`
+	BadgeColor    string                `json:"badgeColor"`
+	Score         int                   `json:"score"`
+	HighlightFrom int                   `json:"highlightFrom"`
+	HighlightTo   int                   `json:"highlightTo"`
+	App           *appidentity.Identity `json:"app,omitempty"`
+	Helper        bool                  `json:"helper,omitempty"`
 }
 
 // DriveSearchResponse wraps ranked full-disk search matches across all enabled drives.
@@ -72,6 +79,12 @@ type driveWorker struct {
 
 // Manager owns opt-in per-drive memory-mapped indexes and live subtree watchers.
 // Drives are disabled by default (0 MB overhead until the user explicitly enables C:/D:/...).
+const searchCacheLimit = 32
+
+type searchCacheEntry struct {
+	resp DriveSearchResponse
+}
+
 type Manager struct {
 	cacheDir  string
 	onChanged func([]DriveStatus)
@@ -82,6 +95,14 @@ type Manager struct {
 	drives    map[string]*driveWorker
 	fixedInfo []FixedDriveInfo
 	closed    bool
+
+	// searchGen increases on every query so superseded scans abort early.
+	searchGen atomic.Uint64
+	// indexVersion increases whenever mapped indexes or their delta change, so
+	// cached query responses are dropped instead of going stale.
+	indexVersion atomic.Uint64
+	cacheMu      sync.Mutex
+	searchCache  map[string]searchCacheEntry
 }
 
 // NewManager initializes the per-drive index manager without scanning any drive until enabled.
@@ -237,11 +258,25 @@ func (m *Manager) Statuses() []DriveStatus {
 }
 
 // Search queries all ready enabled drives concurrently and returns top ranked results.
-func (m *Manager) Search(rawQuery string, limit int) DriveSearchResponse {
+// Superseded queries abort their chunk scans, and repeated queries are served from a
+// small versioned response cache while typing/backspacing.
+func (m *Manager) Search(rawQuery string, limit int, enrich bool) DriveSearchResponse {
 	start := time.Now()
 	q := strings.ToLower(strings.TrimSpace(rawQuery))
 	if limit <= 0 || limit > 200 {
 		limit = 80
+	}
+
+	gen := m.searchGen.Add(1)
+	version := m.indexVersion.Load()
+	cacheKey := ""
+	if q != "" {
+		cacheKey = fmt.Sprintf("%d|%s|%t|%d", limit, q, enrich, version)
+		if cached, ok := m.cacheLookup(cacheKey); ok {
+			cached.Query = rawQuery
+			cached.DurationMs = float64(time.Since(start).Microseconds()) / 1000.0
+			return cached
+		}
 	}
 
 	m.mu.RLock()
@@ -255,7 +290,7 @@ func (m *Manager) Search(rawQuery string, limit int) DriveSearchResponse {
 		dw := m.drives[fi.Letter]
 		if dw != nil && dw.enabled {
 			enabledLetters = append(enabledLetters, fi.Letter)
-			if dw.idx != nil {
+			if dw.idx != nil && dw.idx.acquire() {
 				ready = append(ready, readyPair{letter: fi.Letter, idx: dw.idx})
 			}
 		}
@@ -263,6 +298,9 @@ func (m *Manager) Search(rawQuery string, limit int) DriveSearchResponse {
 	m.mu.RUnlock()
 
 	if q == "" || len(ready) == 0 {
+		for _, rp := range ready {
+			rp.idx.release()
+		}
 		return DriveSearchResponse{
 			Items:         []DriveSearchItem{},
 			Total:         0,
@@ -277,6 +315,7 @@ func (m *Manager) Search(rawQuery string, limit int) DriveSearchResponse {
 	for _, f := range fields {
 		tokens = append(tokens, []byte(f))
 	}
+	aborted := func() bool { return m.searchGen.Load() != gen }
 
 	type partRes struct {
 		letter string
@@ -289,11 +328,23 @@ func (m *Manager) Search(rawQuery string, limit int) DriveSearchResponse {
 		wg.Add(1)
 		go func(i int, rp readyPair) {
 			defer wg.Done()
-			cands, hits := rp.idx.search(tokens, limit)
+			defer rp.idx.release()
+			cands, hits := rp.idx.searchWithAbort(tokens, limit, aborted)
 			parts[i] = partRes{letter: rp.letter, items: cands, hits: hits}
 		}(i, rp)
 	}
 	wg.Wait()
+	if aborted() {
+		// A newer query superseded this one; return an empty result without
+		// caching and let the caller's sequence check drop it.
+		return DriveSearchResponse{
+			Items:         []DriveSearchItem{},
+			Total:         0,
+			Query:         rawQuery,
+			EnabledDrives: enabledLetters,
+			DurationMs:    float64(time.Since(start).Microseconds()) / 1000.0,
+		}
+	}
 
 	totalHits := 0
 	all := make([]DriveSearchItem, 0, limit)
@@ -339,14 +390,19 @@ func (m *Manager) Search(rawQuery string, limit int) DriveSearchResponse {
 	if len(all) > limit {
 		all = all[:limit]
 	}
+	enrichDriveAppIdentities(all, enrich)
 
-	return DriveSearchResponse{
+	resp := DriveSearchResponse{
 		Items:         all,
 		Total:         totalHits,
 		Query:         rawQuery,
 		EnabledDrives: enabledLetters,
 		DurationMs:    float64(time.Since(start).Microseconds()) / 1000.0,
 	}
+	if cacheKey != "" && m.indexVersion.Load() == version && !aborted() {
+		m.cacheStore(cacheKey, resp)
+	}
+	return resp
 }
 
 func (m *Manager) indexPath(letter string) string {
@@ -382,8 +438,13 @@ func (m *Manager) applyDriveLocked(letter string, enabled, forceRebuild bool) {
 			dw.idx.Close()
 			dw.idx = nil
 		}
-		_ = os.Remove(m.indexPath(letter))
-		_ = os.Remove(m.indexPath(letter) + ".tmp")
+		// In-flight searches may still pin the mapping briefly; try removal now and
+		// fall back to a retry loop once the last pin is released.
+		if err := os.Remove(m.indexPath(letter)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			go m.removeIndexWhenReleased(letter)
+		} else {
+			_ = os.Remove(m.indexPath(letter) + ".tmp")
+		}
 		go func() {
 			debug.FreeOSMemory()
 			if m.onTrimMem != nil {
@@ -442,6 +503,17 @@ func (m *Manager) startWatcherLocked(dw *driveWorker) {
 	root := dw.root
 	skipNoise := m.skipNoise
 
+	onOverflow := func() {
+		m.mu.RLock()
+		cur := m.drives[letter]
+		active := cur != nil && cur.enabled && cur.idx != nil
+		m.mu.RUnlock()
+		if active && wCtx.Err() == nil {
+			// ReadDirectoryChangesW buffer overflow: events were lost, so the delta
+			// can no longer be trusted. Rebuild instead of silently drifting stale.
+			m.Rebuild(letter)
+		}
+	}
 	go watchDriveSubtree(wCtx, root, func(action uint32, fullPath string) {
 		if skipNoise && shouldSkipPath(fullPath) {
 			return
@@ -449,27 +521,55 @@ func (m *Manager) startWatcherLocked(dw *driveWorker) {
 		m.mu.RLock()
 		cur := m.drives[letter]
 		var idx *mappedIndex
-		if cur != nil && cur.enabled {
+		if cur != nil && cur.enabled && cur.idx != nil && cur.idx.acquire() {
 			idx = cur.idx
 		}
 		m.mu.RUnlock()
 		if idx == nil {
 			return
 		}
+		defer idx.release()
 
 		switch action {
 		case fileActionAdded, fileActionRenamedNewName:
 			fi, err := os.Stat(fullPath)
 			isDir := err == nil && fi.IsDir()
-			if idx.recordAdd(fullPath, isDir) >= 3000 {
+			n := idx.recordAdd(fullPath, isDir)
+			m.indexVersion.Add(1)
+			if n >= 3000 {
 				m.Rebuild(letter)
 			}
 		case fileActionRemoved, fileActionRenamedOldName:
-			if idx.recordRemove(fullPath) >= 3000 {
+			n := idx.recordRemove(fullPath)
+			m.indexVersion.Add(1)
+			if n >= 3000 {
 				m.Rebuild(letter)
 			}
 		}
-	})
+	}, onOverflow)
+}
+
+// removeIndexWhenReleased retries removing the .idx after a drive is disabled,
+// because an in-flight query may keep the old mapping open for a few milliseconds.
+func (m *Manager) removeIndexWhenReleased(letter string) {
+	path := m.indexPath(letter)
+	for attempt := 0; attempt < 50; attempt++ {
+		m.mu.RLock()
+		dw := m.drives[letter]
+		active := dw != nil && (dw.enabled || dw.idx != nil)
+		closed := m.closed
+		m.mu.RUnlock()
+		if active || closed {
+			return
+		}
+		if err := os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	_ = os.Remove(path + ".tmp")
+	_ = os.Remove(path + ".dirs.tmp")
+	_ = os.Remove(path + ".ents.tmp")
 }
 
 func (m *Manager) runScan(ctx context.Context, letter, root, idxFile string, skipNoise bool) {
@@ -579,9 +679,32 @@ func (m *Manager) runScan(ctx context.Context, letter, root, idxFile string, ski
 }
 
 func (m *Manager) emitStatuses() {
+	m.indexVersion.Add(1)
 	if m.onChanged != nil {
 		m.onChanged(m.Statuses())
 	}
+}
+
+func (m *Manager) cacheLookup(key string) (DriveSearchResponse, bool) {
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	entry, ok := m.searchCache[key]
+	if !ok {
+		return DriveSearchResponse{}, false
+	}
+	return entry.resp, true
+}
+
+func (m *Manager) cacheStore(key string, resp DriveSearchResponse) {
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	if m.searchCache == nil {
+		m.searchCache = make(map[string]searchCacheEntry, searchCacheLimit)
+	}
+	if len(m.searchCache) >= searchCacheLimit {
+		m.searchCache = make(map[string]searchCacheEntry, searchCacheLimit)
+	}
+	m.searchCache[key] = searchCacheEntry{resp: resp}
 }
 
 // streamScanDirectoryTree walks root with bounded concurrency (4 workers) and streams
@@ -917,6 +1040,66 @@ func normalizeLetter(raw string) string {
 		return ""
 	}
 	return string(ch)
+}
+
+// enrichDriveAppIdentities flags helper/update/uninstaller binaries by name (cheap,
+// always done) and, only when enrich is true, annotates the final top-K executable
+// matches with app identity (cached by path+mtime). Callers skip enrich when the
+// query cannot collide with a desktop app, so file/folder searches never touch PE
+// version resources. A small worker pool keeps cold metadata reads bounded.
+func enrichDriveAppIdentities(items []DriveSearchItem, enrich bool) {
+	if len(items) == 0 {
+		return
+	}
+	candidates := make([]int, 0, len(items))
+	for i := range items {
+		it := &items[i]
+		if it.IsDir {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(it.Name))
+		if ext != ".exe" && ext != ".com" && ext != ".msi" {
+			continue
+		}
+		if ext != ".msi" && appidentity.IsHelperExe(it.Name) {
+			it.Helper = true
+			continue
+		}
+		if enrich {
+			candidates = append(candidates, i)
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > 4 {
+		workers = 4
+	}
+	if workers > len(candidates) {
+		workers = len(candidates)
+	}
+	workers = min(workers, 4)
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				it := &items[idx]
+				it.App = appidentity.ForExecutable(it.Path)
+			}
+		}()
+	}
+	for _, idx := range candidates {
+		jobs <- idx
+	}
+	close(jobs)
+	wg.Wait()
 }
 
 func badgeColorForDriveExt(ext string, isDir bool) string {

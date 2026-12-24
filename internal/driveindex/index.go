@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"container/heap"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -15,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unicode/utf8"
 )
 
@@ -35,10 +38,11 @@ type rawEntry struct {
 }
 
 type deltaEntry struct {
-	name  string
-	dir   string
-	path  string
-	isDir bool
+	name      string
+	dir       string
+	path      string
+	lowerPath string // lowercased path cached at record time (no per-query ToLower)
+	isDir     bool
 }
 
 // mappedIndex provides zero-GC parallel sequential search over a memory-mapped .idx file
@@ -56,25 +60,30 @@ type mappedIndex struct {
 	deltaMu sync.RWMutex
 	added   map[string]deltaEntry // lowercased full path -> entry
 	removed map[string]bool       // lowercased full path -> deleted
+
+	// refs counts the manager's owner reference plus any in-flight searches.
+	// Unmapping happens only when the last reference is released.
+	refs   atomic.Int32
+	closed atomic.Bool
 }
 
 // streamingIndexWriter writes directory and entry records directly to temporary buffered
 // files during scanning so peak Go heap stays minimal even on multi-million-file drives.
 type streamingIndexWriter struct {
-	mu          sync.Mutex
-	finalPath   string
-	dirTmpPath  string
-	entTmpPath  string
-	dirFile     *os.File
-	entFile     *os.File
-	dirBuf      *bufio.Writer
-	entBuf      *bufio.Writer
-	dirCount    uint32
-	entryCount  uint32
-	dirBytes    uint64
-	entBytes    uint64
-	recOffs     []uint64 // sampled entry byte offsets for balanced parallel search chunks
-	sampleStep  uint32
+	mu         sync.Mutex
+	finalPath  string
+	dirTmpPath string
+	entTmpPath string
+	dirFile    *os.File
+	entFile    *os.File
+	dirBuf     *bufio.Writer
+	entBuf     *bufio.Writer
+	dirCount   uint32
+	entryCount uint32
+	dirBytes   uint64
+	entBytes   uint64
+	recOffs    []uint64 // sampled entry byte offsets for balanced parallel search chunks
+	sampleStep uint32
 }
 
 func newStreamingIndexWriter(finalPath string) (*streamingIndexWriter, error) {
@@ -279,9 +288,18 @@ func (w *streamingIndexWriter) Finalize(builtAt int64) (int64, uint32, uint32, e
 	}
 
 	_ = os.Remove(w.finalPath)
-	if err := os.Rename(tmpOut, w.finalPath); err != nil {
+	var renameErr error
+	for attempt := 0; attempt < 20; attempt++ {
+		renameErr = os.Rename(tmpOut, w.finalPath)
+		if renameErr == nil {
+			break
+		}
+		// A search may still pin the previous mapping briefly; retry the swap.
+		time.Sleep(10 * time.Millisecond)
+	}
+	if renameErr != nil {
 		os.Remove(tmpOut)
-		return 0, 0, 0, err
+		return 0, 0, 0, renameErr
 	}
 	return int64(totalSize), w.dirCount, w.entryCount, nil
 }
@@ -362,7 +380,7 @@ func openMappedIndex(path string) (*mappedIndex, error) {
 		}
 	}
 
-	return &mappedIndex{
+	idx := &mappedIndex{
 		view:          view,
 		dirCount:      dirCount,
 		entryCount:    entryCount,
@@ -373,11 +391,45 @@ func openMappedIndex(path string) (*mappedIndex, error) {
 		fileBytes:     int64(len(data)),
 		added:         map[string]deltaEntry{},
 		removed:       map[string]bool{},
-	}, nil
+	}
+	idx.refs.Store(1) // manager owner reference
+	return idx, nil
 }
 
-func (idx *mappedIndex) Close() {
+// acquire pins the mapping for the duration of a query. It returns false once the
+// manager has released its owner reference (the view may then be unmapped).
+func (idx *mappedIndex) acquire() bool {
 	if idx == nil {
+		return false
+	}
+	for {
+		n := idx.refs.Load()
+		if n <= 0 {
+			return false
+		}
+		if idx.refs.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+func (idx *mappedIndex) release() {
+	if idx == nil {
+		return
+	}
+	if idx.refs.Add(-1) == 0 {
+		idx.unmap()
+	}
+}
+
+// Close drops the manager's owner reference; the mapping stays alive while
+// in-flight searches still hold acquire() pins.
+func (idx *mappedIndex) Close() {
+	idx.release()
+}
+
+func (idx *mappedIndex) unmap() {
+	if idx == nil || !idx.closed.CompareAndSwap(false, true) {
 		return
 	}
 	idx.view.Close()
@@ -407,10 +459,11 @@ func (idx *mappedIndex) recordAdd(fullPath string, isDir bool) int {
 	idx.deltaMu.Lock()
 	delete(idx.removed, key)
 	idx.added[key] = deltaEntry{
-		name:  name,
-		dir:   dir,
-		path:  fullPath,
-		isDir: isDir,
+		name:      name,
+		dir:       dir,
+		path:      fullPath,
+		lowerPath: key,
+		isDir:     isDir,
 	}
 	n := len(idx.added) + len(idx.removed)
 	idx.deltaMu.Unlock()
@@ -448,9 +501,44 @@ type searchCandidate struct {
 	hlB   int
 }
 
+// Candidate selection order: higher score wins; on equal score the shorter name
+// wins. The heap keeps the weakest kept candidate at index 0 so a new hit only
+// needs one comparison against it.
+func candidateWorse(a, b searchCandidate) bool {
+	if a.score != b.score {
+		return a.score < b.score
+	}
+	return len(a.name) > len(b.name)
+}
+
+type candidateHeap struct {
+	items []searchCandidate
+	cap   int
+}
+
+func (h *candidateHeap) Len() int           { return len(h.items) }
+func (h *candidateHeap) Less(i, j int) bool { return candidateWorse(h.items[i], h.items[j]) }
+func (h *candidateHeap) Swap(i, j int)      { h.items[i], h.items[j] = h.items[j], h.items[i] }
+func (h *candidateHeap) Push(x any)         { h.items = append(h.items, x.(searchCandidate)) }
+func (h *candidateHeap) Pop() any {
+	old := h.items
+	n := len(old)
+	item := old[n-1]
+	h.items = old[:n-1]
+	return item
+}
+
+// searchSlots bounds active chunk scans across all drives and concurrent queries
+// to GOMAXPROCS instead of 8 x drives.
+var searchSlots = make(chan struct{}, max(1, runtime.GOMAXPROCS(0)))
+
 // search scans the memory-mapped entry stream in parallel across CPU cores with
 // per-directory memoization and zero heap allocations on non-matching entries.
-func (idx *mappedIndex) search(tokens [][]byte, limit int) (matches []searchCandidate, totalHits int) {
+func (idx *mappedIndex) search(tokens [][]byte, limit int) ([]searchCandidate, int) {
+	return idx.searchWithAbort(tokens, limit, nil)
+}
+
+func (idx *mappedIndex) searchWithAbort(tokens [][]byte, limit int, abort func() bool) (matches []searchCandidate, totalHits int) {
 	if idx == nil || idx.view == nil || len(tokens) == 0 {
 		return nil, 0
 	}
@@ -462,7 +550,12 @@ func (idx *mappedIndex) search(tokens [][]byte, limit int) (matches []searchCand
 	hasRemoved := len(idx.removed) > 0
 	var removedSnap map[string]bool
 	if hasRemoved {
-		removedSnap = idx.removed
+		// Snapshot instead of sharing the writable map: watcher goroutines mutate
+		// idx.removed while chunk scans read it, which is fatal in Go.
+		removedSnap = make(map[string]bool, len(idx.removed))
+		for p := range idx.removed {
+			removedSnap[p] = true
+		}
 	}
 	addedList := make([]deltaEntry, 0, len(idx.added))
 	for _, ae := range idx.added {
@@ -470,13 +563,20 @@ func (idx *mappedIndex) search(tokens [][]byte, limit int) (matches []searchCand
 	}
 	idx.deltaMu.RUnlock()
 
-	seenDelta := make(map[string]bool, len(addedList))
-	out := make([]searchCandidate, 0, limit*2)
+	var seenDelta map[string]bool
+	if len(addedList) > 0 {
+		seenDelta = make(map[string]bool, len(addedList))
+	}
+	out := make([]searchCandidate, 0, limit)
 
 	// 1. Scan live delta additions first
 	for i := range addedList {
 		ae := &addedList[i]
-		seenDelta[strings.ToLower(ae.path)] = true
+		lowPath := ae.lowerPath
+		if lowPath == "" {
+			lowPath = strings.ToLower(ae.path)
+		}
+		seenDelta[lowPath] = true
 		sc, hlA, hlB := scoreBytes([]byte(ae.name), []byte(ae.dir), tokens)
 		if sc <= 0 {
 			continue
@@ -491,6 +591,9 @@ func (idx *mappedIndex) search(tokens [][]byte, limit int) (matches []searchCand
 			hlA:   hlA,
 			hlB:   hlB,
 		})
+	}
+	if abort != nil && abort() {
+		return nil, totalHits
 	}
 
 	// 2. Parallel chunk scan over the mmap byte arena
@@ -508,9 +611,9 @@ func (idx *mappedIndex) search(tokens [][]byte, limit int) (matches []searchCand
 		}
 	}
 
-	if len(ranges) == 1 || runtime.GOMAXPROCS(0) <= 1 {
+	if len(ranges) == 1 || runtime.GOMAXPROCS(0) <= 1 || cap(searchSlots) <= 1 {
 		for _, rg := range ranges {
-			cands, hits := idx.scanChunk(rg.start, rg.end, tokens, limit, hasRemoved, removedSnap, seenDelta)
+			cands, hits := idx.scanChunk(rg.start, rg.end, tokens, limit, hasRemoved, removedSnap, seenDelta, abort)
 			totalHits += hits
 			out = append(out, cands...)
 		}
@@ -525,7 +628,9 @@ func (idx *mappedIndex) search(tokens [][]byte, limit int) (matches []searchCand
 			wg.Add(1)
 			go func(i int, rg chunkRange) {
 				defer wg.Done()
-				c, h := idx.scanChunk(rg.start, rg.end, tokens, limit, hasRemoved, removedSnap, seenDelta)
+				searchSlots <- struct{}{}
+				defer func() { <-searchSlots }()
+				c, h := idx.scanChunk(rg.start, rg.end, tokens, limit, hasRemoved, removedSnap, seenDelta, abort)
 				results[i] = chunkResult{cands: c, hits: h}
 			}(i, rg)
 		}
@@ -558,26 +663,32 @@ func (idx *mappedIndex) scanChunk(
 	hasRemoved bool,
 	removedSnap map[string]bool,
 	seenDelta map[string]bool,
+	abort func() bool,
 ) ([]searchCandidate, int) {
 	data := idx.view.data
 	pos := startOff
 	tok0 := tokens[0]
 	multiTok := len(tokens) > 1
-	capHits := max(limit*2, 80)
-	out := make([]searchCandidate, 0, min(capHits, 64))
+	capHits := max(limit, 16)
+	h := &candidateHeap{items: make([]searchCandidate, 0, min(capHits, 64)), cap: capHits}
 	totalHits := 0
+	iter := 0
 
 	// Memoize directory-level token matching across consecutive files in the same dirID!
 	// Cuts multi-token search work by ~10x with zero allocations.
 	var (
-		cachedDirID     uint32 = ^uint32(0)
-		cachedDirBytes  []byte
-		cachedDirMask   uint64 // bit i set if cachedDirBytes contains tokens[i]
-		cachedDirDepth  int
-		useDirMask      = multiTok && len(tokens) <= 64
+		cachedDirID    uint32 = ^uint32(0)
+		cachedDirBytes []byte
+		cachedDirMask  uint64 // bit i set if cachedDirBytes contains tokens[i]
+		cachedDirDepth int
+		useDirMask     = multiTok && len(tokens) <= 64
 	)
 
 	for pos+7 <= endOff {
+		iter++
+		if abort != nil && iter&4095 == 0 && abort() {
+			break
+		}
 		dirID := binary.LittleEndian.Uint32(data[pos : pos+4])
 		flags := data[pos+4]
 		nameLen := uint64(binary.LittleEndian.Uint16(data[pos+5 : pos+7]))
@@ -589,7 +700,8 @@ func (idx *mappedIndex) scanChunk(
 		pos += nameLen
 
 		if !multiTok {
-			if indexFoldBytes(nameBytes, tok0) < 0 {
+			nIdx := indexFoldBytes(nameBytes, tok0)
+			if nIdx < 0 {
 				continue
 			}
 			if dirID != cachedDirID {
@@ -597,9 +709,9 @@ func (idx *mappedIndex) scanChunk(
 				cachedDirBytes = idx.dirBytes(dirID)
 				cachedDirDepth = min(bytes.Count(cachedDirBytes, []byte{'\\'})*4, 40)
 			}
-			sc, hlA, hlB := scoreSingleToken(nameBytes, tok0, cachedDirDepth)
+			sc, hlA, hlB := scoreSingleToken(nameBytes, tok0, nIdx, cachedDirDepth)
 			totalHits++
-			addCandidate(&out, capHits, cachedDirBytes, nameBytes, flags&flagIsDir != 0, sc, hlA, hlB, hasRemoved, removedSnap, seenDelta)
+			addCandidate(h, cachedDirBytes, nameBytes, flags&flagIsDir != 0, sc, hlA, hlB, hasRemoved, removedSnap, seenDelta)
 			continue
 		}
 
@@ -628,14 +740,13 @@ func (idx *mappedIndex) scanChunk(
 			continue
 		}
 		totalHits++
-		addCandidate(&out, capHits, cachedDirBytes, nameBytes, flags&flagIsDir != 0, sc, hlA, hlB, hasRemoved, removedSnap, seenDelta)
+		addCandidate(h, cachedDirBytes, nameBytes, flags&flagIsDir != 0, sc, hlA, hlB, hasRemoved, removedSnap, seenDelta)
 	}
-	return out, totalHits
+	return h.items, totalHits
 }
 
 func addCandidate(
-	out *[]searchCandidate,
-	capHits int,
+	h *candidateHeap,
 	dirBytes, nameBytes []byte,
 	isDir bool,
 	sc, hlA, hlB int,
@@ -643,39 +754,13 @@ func addCandidate(
 	removedSnap map[string]bool,
 	seenDelta map[string]bool,
 ) {
-	// Skip building Go strings if candidate pool is already full and score can't beat worst item
-	if len(*out) >= capHits {
-		minIdx := 0
-		s := *out
-		for j := 1; j < len(s); j++ {
-			if s[j].score < s[minIdx].score {
-				minIdx = j
-			}
-		}
-		if sc <= s[minIdx].score {
+	full := len(h.items) >= h.cap
+	if full {
+		worst := h.items[0]
+		if sc < worst.score || (sc == worst.score && len(nameBytes) >= len(worst.name)) {
 			return
 		}
-		dirStr := string(dirBytes)
-		nameStr := string(nameBytes)
-		fullPath := joinWinPath(dirStr, nameStr)
-		if hasRemoved || len(seenDelta) > 0 {
-			lowPath := strings.ToLower(fullPath)
-			if (hasRemoved && removedSnap[lowPath]) || seenDelta[lowPath] {
-				return
-			}
-		}
-		s[minIdx] = searchCandidate{
-			name:  nameStr,
-			dir:   dirStr,
-			path:  fullPath,
-			isDir: isDir,
-			score: sc,
-			hlA:   hlA,
-			hlB:   hlB,
-		}
-		return
 	}
-
 	dirStr := string(dirBytes)
 	nameStr := string(nameBytes)
 	fullPath := joinWinPath(dirStr, nameStr)
@@ -685,7 +770,7 @@ func addCandidate(
 			return
 		}
 	}
-	*out = append(*out, searchCandidate{
+	cand := searchCandidate{
 		name:  nameStr,
 		dir:   dirStr,
 		path:  fullPath,
@@ -693,7 +778,13 @@ func addCandidate(
 		score: sc,
 		hlA:   hlA,
 		hlB:   hlB,
-	})
+	}
+	if full {
+		h.items[0] = cand
+		heap.Fix(h, 0)
+		return
+	}
+	heap.Push(h, cand)
 }
 
 func joinWinPath(dir, name string) string {
@@ -706,8 +797,7 @@ func joinWinPath(dir, name string) string {
 	return dir + `\` + name
 }
 
-func scoreSingleToken(nameBytes, tok []byte, depthPenalty int) (score, hlA, hlB int) {
-	nIdx := indexFoldBytes(nameBytes, tok)
+func scoreSingleToken(nameBytes, tok []byte, nIdx, depthPenalty int) (score, hlA, hlB int) {
 	if nIdx < 0 {
 		return 0, -1, -1
 	}
@@ -776,7 +866,7 @@ func scoreMultiToken(nameBytes, dirBytes []byte, dirMask uint64, useDirMask bool
 func scoreBytes(nameBytes, dirBytes []byte, tokens [][]byte) (score, hlA, hlB int) {
 	depth := min(bytes.Count(dirBytes, []byte{'\\'})*4, 40)
 	if len(tokens) == 1 {
-		return scoreSingleToken(nameBytes, tokens[0], depth)
+		return scoreSingleToken(nameBytes, tokens[0], indexFoldBytes(nameBytes, tokens[0]), depth)
 	}
 	return scoreMultiToken(nameBytes, dirBytes, 0, false, depth, tokens)
 }
