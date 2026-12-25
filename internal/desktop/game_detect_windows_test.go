@@ -29,4 +29,20 @@ func TestGameExecutableHeuristics(t *testing.T) {
 			t.Errorf("isKnownGameExecutable(%q) = true, want false", p)
 		}
 	}
+
+	desktopApps := []string{
+		`C:\Windows\System32\Taskmgr.exe`,
+		`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
+		`C:\Users\HP\AppData\Local\Programs\antigravity\Antigravity.exe`,
+		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+	}
+	for _, p := range desktopApps {
+		if !isNonGameDesktopApp(p) {
+			t.Errorf("isNonGameDesktopApp(%q) = false, want true", p)
+		}
+	}
+
+	if !isNonGameWindowClass("TaskManagerWindow") {
+		t.Errorf("expected TaskManagerWindow to be classified as non-game window class")
+	}
 }

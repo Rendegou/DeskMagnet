@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -19,11 +20,13 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"deskmagnet/internal/config"
 	"deskmagnet/internal/desktop"
 	"deskmagnet/internal/driveindex"
 	"deskmagnet/internal/hotkey"
+	"deskmagnet/internal/nativeui"
 	"deskmagnet/internal/search"
 )
 
@@ -81,6 +84,7 @@ type DeskApp struct {
 	drives *driveindex.Manager
 
 	win     *mygo.Window
+	uiCtrl  *nativeui.Controller
 	tray    *mygo.Tray
 	trayMnu *mygo.Menu
 	hk      *hotkey.Manager
@@ -155,6 +159,14 @@ func (s *DeskService) SearchDrives(query string, limit int, enrich bool) drivein
 		return driveindex.DriveSearchResponse{Items: []driveindex.DriveSearchItem{}, Query: query}
 	}
 	return s.app.drives.Search(query, limit, enrich)
+}
+
+func (s *DeskService) ListDirectory(path string) (desktop.DirectoryListing, error) {
+	return desktop.ListDirectory(path, 1000)
+}
+
+func (s *DeskService) RenameFolder(path, newName string) (string, error) {
+	return s.app.renameFolder(path, newName)
 }
 
 func (s *DeskService) OpenPath(path string) error {
@@ -400,12 +412,11 @@ func main() {
 		return
 	}
 	mygo.App.SetName("DeskMagnet")
-	mygo.App.SetVersion("1.1.4")
+	mygo.App.SetVersion("1.1.5")
 
-	// Aggressive memory tuning: keep Go heap tiny (<24 MiB) and strip unused Edge/WebView2 subsystems
+	// Keep Go heap tight; Direct3D 11 GPU native UI needs zero WebView2 flags or child processes.
 	debug.SetGCPercent(25)
 	debug.SetMemoryLimit(24 << 20)
-	configureLeanWebView2Env()
 
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
@@ -441,10 +452,7 @@ func main() {
 	// Apply saved theme before creating any window to prevent flash
 	applyMyGoTheme(cfg.Theme)
 
-	iconSvc := desktop.NewIconService(filepath.Join(cacheDir, "icons"))
-	if u := iconSvc.BaseURL(); u != "" {
-		desktop.SetIconBaseURL(u)
-	}
+	iconSvc := desktop.NewNativeIconService(filepath.Join(cacheDir, "icons"))
 
 	app := &DeskApp{
 		store:      store,
@@ -458,22 +466,12 @@ func main() {
 		filepath.Join(cacheDir, "indexes"),
 		cfg.IndexSkipNoise,
 		func(statuses []driveindex.DriveStatus) {
-			app.visMu.Lock()
-			w := app.win
-			suspended := app.panelSuspended
-			if suspended {
-				app.dirtyDrives = true
-			}
-			app.visMu.Unlock()
-			if w != nil && !suspended {
-				_ = EventDriveIndexUpdated.Emit(w, statuses)
+			if app.uiCtrl != nil {
+				app.uiCtrl.OnDrives(statuses)
 			}
 		},
 		desktop.TrimProcessMemory,
 	)
-
-	mygo.Protocol.Handle("icon", app.icons)
-	mygo.BindAs("Desk", &DeskService{app: app})
 
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 	mygo.App.OnWindowAllClosed(func() {})
@@ -508,7 +506,7 @@ func (a *DeskApp) onReady() {
 
 	// 2. Kick off concurrent Desktop scan & opt-in drive index mount in background
 	go func() {
-		if _, err := a.rescanAndBroadcast(false); err != nil {
+		if _, err := a.rescanAndBroadcast(true); err != nil {
 			log.Printf("initial desktop scan: %v", err)
 		}
 		a.scanOnce.Do(func() { close(a.scanReady) })
@@ -517,21 +515,14 @@ func (a *DeskApp) onReady() {
 		go a.drives.SyncEnabled(cfg.IndexedDrives, cfg.IndexSkipNoise)
 	}
 
-	// 3. Create panel window on manual launch; on quiet OS login with IdleSuspend, defer WebView2 until first hotkey!
-	if !mygo.App.WasOpenedAtLogin() {
-		a.createPanelWindow(true)
-	} else if !cfg.IdleSuspend {
-		a.createPanelWindow(false)
-	}
+	// 3. Create pure-Go Direct3D 11 GPU-native panel window (instant ~0ms open, zero WebView2!)
+	a.createPanelWindow(!mygo.App.WasOpenedAtLogin())
 
 	// 4. Listen for OS theme changes when in ThemeSystem mode
 	mygo.Theme.OnUpdated(func() {
-		a.visMu.Lock()
-		w := a.win
-		suspended := a.panelSuspended
-		a.visMu.Unlock()
-		if w != nil && !suspended {
-			_ = EventThemeChanged.Emit(w, a.currentThemeState())
+		if a.uiCtrl != nil {
+			ts := a.currentThemeState()
+			a.uiCtrl.OnTheme(nativeui.ThemeState{Mode: ts.Mode, Resolved: ts.Resolved})
 		}
 	})
 
@@ -548,12 +539,15 @@ func (a *DeskApp) currentWin() *mygo.Window {
 	return a.win
 }
 
-func (a *DeskApp) createPanelWindow(showWhenReady bool) *mygo.Window {
+func (a *DeskApp) createPanelWindow(showNow bool) *mygo.Window {
+	if a.uiCtrl == nil {
+		a.uiCtrl = nativeui.NewController(nativeBackend{svc: &DeskService{app: a}})
+	}
 	d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
 	winW, winH := a.computeWindowSize(d)
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:         "DeskMagnet",
-		URL:           "/",
+		Content:       ui.View(a.uiCtrl.View),
 		Panel:         true,
 		Hidden:        true,
 		Frameless:     true,
@@ -607,12 +601,8 @@ func (a *DeskApp) createPanelWindow(showWhenReady bool) *mygo.Window {
 	a.win = w
 	a.visMu.Unlock()
 
-	if showWhenReady {
-		w.OnReadyToShow(func() {
-			if !a.isPanelOpen() {
-				a.showPanel()
-			}
-		})
+	if showNow {
+		a.showPanel()
 	}
 	return w
 }
@@ -775,22 +765,10 @@ func (a *DeskApp) showPanel() {
 		return
 	}
 	a.panelOpen = true
-	wasSuspended := a.panelSuspended
-	needSnap := a.dirtySnapshot
-	needDrives := a.dirtyDrives
-	a.panelSuspended = false
-	a.dirtySnapshot = false
-	a.dirtyDrives = false
 	a.lastShowAt = time.Now()
 	moved := a.userMoved
 	cx, cy := a.customX, a.customY
 	a.visMu.Unlock()
-
-	// Restore WebView2 normal memory budget & resume suspended renderer before showing (<30ms wake)
-	w.Page().SetMemoryTarget(mygo.MemoryNormal)
-	if wasSuspended || w.Page().IsSuspended() {
-		w.Page().Resume()
-	}
 
 	d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
 	winW, winH := a.computeWindowSize(d)
@@ -807,20 +785,12 @@ func (a *DeskApp) showPanel() {
 
 	w.Show()
 	w.Focus()
-	_ = EventPanelVisibility.Emit(w, true)
-
-	// Flush any state changes that occurred while WebView2 was suspended
-	if needSnap {
-		a.snapMu.RLock()
-		snap := a.snapshot
-		a.snapMu.RUnlock()
-		_ = EventDesktopUpdated.Emit(w, snap)
+	desktop.ForceForegroundOwnWindow("DeskMagnet")
+	if a.hk != nil {
+		a.hk.Sync()
 	}
-	if needDrives && a.drives != nil {
-		_ = EventDriveIndexUpdated.Emit(w, a.drives.Statuses())
-	}
-	if wasSuspended {
-		_ = EventThemeChanged.Emit(w, a.currentThemeState())
+	if a.uiCtrl != nil {
+		a.uiCtrl.OnVisibility(true)
 	}
 }
 
@@ -839,7 +809,9 @@ func (a *DeskApp) resetWindowPosition() {
 	w.SetSize(winW, winH)
 	w.SetPosition(d.WorkArea.X+(d.WorkArea.Width-winW)/2, d.WorkArea.Y+4)
 	a.programmaticMove.Store(false)
-	_ = EventToast.Emit(w, a.localize("已重置到顶部居中位置", "Position reset to top center"))
+	if a.uiCtrl != nil {
+		a.uiCtrl.OnToast(a.localize("已重置到顶部居中位置", "Position reset to top center"))
+	}
 }
 
 func (a *DeskApp) hidePanelAnimated() {
@@ -861,8 +833,10 @@ func (a *DeskApp) hidePanelAnimated() {
 		a.trimTimer.Stop()
 		a.trimTimer = nil
 	}
-	_ = EventPanelVisibility.Emit(w, false)
-	a.hideTimer = time.AfterFunc(220*time.Millisecond, func() {
+	if a.uiCtrl != nil {
+		a.uiCtrl.OnVisibility(false)
+	}
+	a.hideTimer = time.AfterFunc(160*time.Millisecond, func() {
 		a.visMu.Lock()
 		stillClosed := !a.panelOpen
 		curW := a.win
@@ -870,28 +844,11 @@ func (a *DeskApp) hidePanelAnimated() {
 		a.visMu.Unlock()
 		if stillClosed && curW != nil {
 			curW.Hide()
-			// Hint WebView2 to release renderer/compositor caches immediately & suspend JS/timers
-			curW.Page().SetMemoryTarget(mygo.MemoryLow)
-			curW.Page().Suspend(func(err error) {
-				if err == nil {
-					a.visMu.Lock()
-					if !a.panelOpen && a.win == curW {
-						a.panelSuspended = true
-					}
-					a.visMu.Unlock()
-				}
-				if !a.isPanelOpen() {
-					if a.icons != nil {
-						a.icons.ClearMemCache()
-					}
-					runtime.GC()
-					debug.FreeOSMemory()
-					desktop.TrimProcessTreeMemory()
-				}
-			})
+			if a.hk != nil {
+				a.hk.Sync()
+			}
 		}
 	})
-	// Fallback trim in case Suspend is still settling or unsupported on older WebView2 runtimes
 	a.trimTimer = time.AfterFunc(1200*time.Millisecond, func() {
 		if !a.isPanelOpen() {
 			if a.icons != nil {
@@ -899,13 +856,9 @@ func (a *DeskApp) hidePanelAnimated() {
 			}
 			runtime.GC()
 			debug.FreeOSMemory()
-			desktop.TrimProcessTreeMemory()
+			desktop.TrimProcessMemory()
 		}
 	})
-	// When IdleSuspend is enabled, destroy hidden WebView2 after 45s idle (drops total RAM to ~0.01%!)
-	if a.store.Settings().IdleSuspend {
-		a.idleTimer = time.AfterFunc(45*time.Second, a.suspendIdlePanel)
-	}
 	a.visMu.Unlock()
 }
 
@@ -969,17 +922,8 @@ func (a *DeskApp) rescanAndBroadcast(broadcast bool) (desktop.Snapshot, error) {
 	// Warm pre-baked desktop icons gently in the background so searching hits 0ms RAM cache
 	go a.icons.Prewarm(snap.Items, string(cfg.IconStyle), a.currentThemeState().Resolved, 0)
 
-	if broadcast {
-		a.visMu.Lock()
-		w := a.win
-		suspended := a.panelSuspended
-		if suspended {
-			a.dirtySnapshot = true
-		}
-		a.visMu.Unlock()
-		if w != nil && !suspended {
-			_ = EventDesktopUpdated.Emit(w, snap)
-		}
+	if broadcast && a.uiCtrl != nil {
+		a.uiCtrl.OnSnapshot(snap)
 	}
 	return snap, nil
 }
@@ -1003,10 +947,6 @@ func (a *DeskApp) restartWatcher(includePublic bool) {
 }
 
 func (a *DeskApp) bootstrapPayload() BootstrapPayload {
-	// Ensure initial concurrent Desktop scan has finished (~10ms) before returning snapshot
-	if a.scanReady != nil {
-		<-a.scanReady
-	}
 	a.snapMu.RLock()
 	snap := a.snapshot
 	hkErr := a.hotkeyError
@@ -1113,6 +1053,61 @@ func (a *DeskApp) openFolderInExplorer(id string) error {
 	return nil
 }
 
+func (a *DeskApp) renameFolder(path, newName string) (string, error) {
+	oldPath := filepath.Clean(strings.TrimSpace(path))
+	newPath, err := desktop.RenameFolder(oldPath, newName)
+	if err != nil {
+		return "", a.localizeFolderError(err)
+	}
+	if oldPath != newPath {
+		// Stable IDs are derived from paths; migrate metadata for the folder and
+		// its direct children so pins, stickers and categories follow the rename.
+		pairs := make(map[string]string)
+		addPair := func(oldChild, newChild string) {
+			oldID, newID := desktop.StableID(oldChild), desktop.StableID(newChild)
+			if oldID != newID {
+				pairs[oldID] = newID
+			}
+		}
+		addPair(oldPath, newPath)
+		if entries, readErr := os.ReadDir(newPath); readErr == nil {
+			for _, entry := range entries {
+				addPair(filepath.Join(oldPath, entry.Name()), filepath.Join(newPath, entry.Name()))
+			}
+		}
+		if len(pairs) > 0 {
+			_ = a.store.RenameIDs(pairs)
+		}
+	}
+	if _, err := a.rescanAndBroadcast(true); err != nil {
+		return newPath, err
+	}
+	return newPath, nil
+}
+
+func (a *DeskApp) localizeFolderError(err error) error {
+	var msg string
+	switch {
+	case errors.Is(err, desktop.ErrFolderNameEmpty):
+		msg = a.localize("名称不能为空", "Name cannot be empty")
+	case errors.Is(err, desktop.ErrFolderNameInvalid):
+		msg = a.localize("名称不能包含 \\ / : * ? \" < > | 中的字符", "Name cannot contain \\ / : * ? \" < > |")
+	case errors.Is(err, desktop.ErrFolderNameTrailing):
+		msg = a.localize("名称不能以空格或句点结尾", "Name cannot end with a space or period")
+	case errors.Is(err, desktop.ErrFolderNameReserved):
+		msg = a.localize("这是 Windows 保留设备名，不能使用", "This is a reserved Windows device name")
+	case errors.Is(err, desktop.ErrFolderNameTooLong):
+		msg = a.localize("名称过长（最多 255 个字符）", "Name is too long (max 255 characters)")
+	case errors.Is(err, desktop.ErrFolderAlreadyExists):
+		msg = a.localize("同一位置已存在同名文件夹", "A folder with that name already exists here")
+	case errors.Is(err, desktop.ErrNotAFolder):
+		msg = a.localize("只能重命名文件夹", "Only folders can be renamed")
+	default:
+		return err
+	}
+	return errors.New(msg)
+}
+
 func (a *DeskApp) updateSettings(next config.Settings) (SettingsResult, error) {
 	prev := a.store.Settings()
 
@@ -1182,9 +1177,9 @@ func (a *DeskApp) updateSettings(next config.Settings) (SettingsResult, error) {
 
 	a.syncTrayState(next)
 
-	if w := a.currentWin(); w != nil {
-		_ = EventThemeChanged.Emit(w, ts)
-		_ = EventSettingsChanged.Emit(w, next)
+	if a.uiCtrl != nil {
+		a.uiCtrl.OnTheme(nativeui.ThemeState{Mode: ts.Mode, Resolved: ts.Resolved})
+		a.uiCtrl.OnSettings(next)
 	}
 
 	return SettingsResult{
@@ -1217,8 +1212,8 @@ func (a *DeskApp) setDriveEnabled(letter string, enabled bool) ([]driveindex.Dri
 	}
 
 	statuses := a.drives.SetDriveEnabled(norm, enabled)
-	if w := a.currentWin(); w != nil {
-		_ = EventSettingsChanged.Emit(w, a.store.Settings())
+	if a.uiCtrl != nil {
+		a.uiCtrl.OnSettings(a.store.Settings())
 	}
 	return statuses, nil
 }

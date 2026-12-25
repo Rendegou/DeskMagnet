@@ -105,6 +105,31 @@ func NewIconService(cacheDir string) *IconService {
 	return s
 }
 
+// NewNativeIconService creates a disk-cached icon provider with no HTTP listener,
+// for in-process GPU-native UI rendering (zero local TCP port or HTTP overhead).
+func NewNativeIconService(cacheDir string) *IconService {
+	v4Dir := filepath.Join(cacheDir, "v4")
+	_ = os.MkdirAll(v4Dir, 0o755)
+	return &IconService{
+		cacheDir:   v4Dir,
+		idToPath:   map[string]string{},
+		mem:        map[string][]byte{},
+		inFlight:   map[string]*iconCall{},
+		extractSem: make(chan struct{}, 2),
+	}
+}
+
+// GetIconPNG returns the cached or freshly baked 256px PNG bytes for path directly in Go.
+func (s *IconService) GetIconPNG(ctx context.Context, path, ver, style, theme string) ([]byte, error) {
+	if style != "native" {
+		style = "magnet"
+	}
+	if theme != "dark" {
+		theme = "light"
+	}
+	return s.getIcon(ctx, path, ver, style, theme)
+}
+
 // BaseURL returns the local parallel HTTP icon base URL (e.g. "http://127.0.0.1:54321/<token>").
 func (s *IconService) BaseURL() string {
 	return s.baseURL

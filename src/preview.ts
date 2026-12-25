@@ -1,6 +1,8 @@
 import type {
   DesktopItem,
   DesktopSnapshot,
+  DirectoryEntry,
+  DirectoryListing,
   DriveSearchItem,
   DriveSearchResponse,
   DriveStatus,
@@ -324,6 +326,7 @@ const DRIVE_SEEDS: Array<{ letter: string; entries: PreviewDriveEntry[] }> = [
     letter: "D",
     entries: [
       { name: "微信.lnk", path: "D:\\Apps\\WeChat\\微信.lnk", dir: "D:\\Apps\\WeChat", drive: "D", ext: "LNK", isDir: false, badgeColor: "#10B981" },
+      { name: "DeskMagnet", path: "D:\\Projects\\DeskMagnet", dir: "D:\\Projects", drive: "D", ext: "DIR", isDir: true, badgeColor: "#3B82F6" },
       { name: "project-plan.xlsx", path: "D:\\Projects\\DeskMagnet\\project-plan.xlsx", dir: "D:\\Projects\\DeskMagnet", drive: "D", ext: "XLSX", isDir: false, badgeColor: "#10B981" },
       { name: "DeskMagnet.md", path: "D:\\Projects\\DeskMagnet\\DeskMagnet.md", dir: "D:\\Projects\\DeskMagnet", drive: "D", ext: "MD", isDir: false, badgeColor: "#0EA5E9" },
       { name: "design-assets", path: "D:\\Design Assets", dir: "D:\\", drive: "D", ext: "DIR", isDir: true, badgeColor: "#3B82F6" },
@@ -407,4 +410,207 @@ export function previewSearchDrives(rawQuery: string, limit = 80): DriveSearchRe
     enabledDrives: enabledLetters,
     durationMs: 0.2,
   };
+}
+
+// =========================================================================
+// Browser-preview directory browsing & rename (mutable mock filesystem)
+// =========================================================================
+
+const previewFs = new Map<string, DirectoryEntry[]>();
+let previewFsReady = false;
+
+function previewFsKey(p: string): string {
+  return p.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+}
+
+function previewBaseName(p: string): string {
+  const clean = p.trim().replace(/[\\/]+$/, "");
+  const idx = Math.max(clean.lastIndexOf("\\"), clean.lastIndexOf("/"));
+  return idx >= 0 ? clean.slice(idx + 1) : clean;
+}
+
+function previewDirEntry(path: string, name: string, isDir: boolean, ext = "", size = 0): DirectoryEntry {
+  return {
+    name,
+    path,
+    isDir,
+    ext: isDir ? "DIR" : ext || (name.split(".").pop() || "FILE").toUpperCase(),
+    size: isDir ? 0 : size,
+    modTime: now - 3600000,
+  };
+}
+
+function ensurePreviewFs() {
+  if (previewFsReady) return;
+  previewFsReady = true;
+  const desktopPath = "C:\\Users\\Demo\\Desktop";
+
+  for (const folder of FOLDERS) {
+    const entries: DirectoryEntry[] = folder.files.map((f) =>
+      previewDirEntry(f.path, f.name, false, f.ext, f.size || 184320)
+    );
+    previewFs.set(previewFsKey(folder.path), entries);
+  }
+  // A nested folder inside 项目资料 to exercise multi-level browsing.
+  const projects = FOLDERS[0];
+  if (projects) {
+    const subPath = `${projects.path}\\设计稿`;
+    previewFs.set(previewFsKey(subPath), [
+      previewDirEntry(`${subPath}\\首页.fig`, "首页.fig", false, "FIG", 2_100_000),
+      previewDirEntry(`${subPath}\\组件规范.md`, "组件规范.md", false, "MD", 5200),
+    ]);
+    previewFs.get(previewFsKey(projects.path))!.unshift(previewDirEntry(subPath, "设计稿", true));
+  }
+
+  const put = (dir: string, entries: DirectoryEntry[]) => previewFs.set(previewFsKey(dir), entries);
+  put("D:\\Projects\\DeskMagnet", [
+    previewDirEntry("D:\\Projects\\DeskMagnet\\src", "src", true),
+    previewDirEntry("D:\\Projects\\DeskMagnet\\project-plan.xlsx", "project-plan.xlsx", false, "XLSX", 24576),
+    previewDirEntry("D:\\Projects\\DeskMagnet\\DeskMagnet.md", "DeskMagnet.md", false, "MD", 9120),
+    previewDirEntry("D:\\Projects\\DeskMagnet\\README.md", "README.md", false, "MD", 4096),
+  ]);
+  put("D:\\Projects\\DeskMagnet\\src", [
+    previewDirEntry("D:\\Projects\\DeskMagnet\\src\\main.ts", "main.ts", false, "TS", 18200),
+    previewDirEntry("D:\\Projects\\DeskMagnet\\src\\searchMerge.ts", "searchMerge.ts", false, "TS", 9300),
+  ]);
+  put("D:\\Design Assets", [
+    previewDirEntry("D:\\Design Assets\\icons", "icons", true),
+    previewDirEntry("D:\\Design Assets\\hero-dark.png", "hero-dark.png", false, "PNG", 714000),
+    previewDirEntry("D:\\Design Assets\\mockup.fig", "mockup.fig", false, "FIG", 3_400_000),
+  ]);
+  put("D:\\Design Assets\\icons", [
+    previewDirEntry("D:\\Design Assets\\icons\\app.ico", "app.ico", false, "ICO", 25600),
+  ]);
+  put("D:\\Backups", [
+    previewDirEntry("D:\\Backups\\game-save-backup.zip", "game-save-backup.zip", false, "ZIP", 8_900_000),
+  ]);
+  put("C:\\Program Files\\Google\\Chrome\\Application", [
+    previewDirEntry("C:\\Program Files\\Google\\Chrome\\Application\\Chrome.exe", "Chrome.exe", false, "EXE", 3_100_000),
+    previewDirEntry("C:\\Program Files\\Google\\Chrome\\Application\\chrome_100_percent.pak", "chrome_100_percent.pak", false, "PAK", 186000),
+  ]);
+  put("C:\\Users\\Demo\\AppData\\Local\\Chrome Profiles", [
+    previewDirEntry("C:\\Users\\Demo\\AppData\\Local\\Chrome Profiles\\Default", "Default", true),
+  ]);
+  put("C:\\Users\\Demo\\Documents", [
+    previewDirEntry("C:\\Users\\Demo\\Documents\\annual-report-2026.pdf", "annual-report-2026.pdf", false, "PDF", 1_240_000),
+    previewDirEntry("C:\\Users\\Demo\\Documents\\meeting-notes.md", "meeting-notes.md", false, "MD", 6400),
+  ]);
+  put(desktopPath, [
+    ...FOLDERS.map((f) => previewDirEntry(f.path, f.name, true)),
+    ...DESKTOP_ITEMS.filter((item) => item.kind !== "folder").map((item) =>
+      previewDirEntry(item.path, item.name, false, item.ext, item.size)
+    ),
+  ]);
+}
+
+function previewValidateFolderName(raw: string): string {
+  const name = raw.trim();
+  if (!name) return "名称不能为空";
+  if (Array.from(name).length > 255) return "名称过长（最多 255 个字符）";
+  if (/[\\/:*?"<>|]/.test(name)) return '名称不能包含 \\ / : * ? " < > | 中的字符';
+  if (/\.$/.test(name)) return "名称不能以空格或句点结尾";
+  const base = name.split(".")[0].toLowerCase();
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(base)) return "这是 Windows 保留设备名，不能使用";
+  return "";
+}
+
+export function previewListDirectory(rawPath: string): DirectoryListing {
+  ensurePreviewFs();
+  const clean = rawPath.trim().replace(/\//g, "\\").replace(/\\+$/, "");
+  const key = previewFsKey(clean);
+  let list = previewFs.get(key);
+  if (!list) {
+    // Synthesize an ancestor listing (e.g. D:\Projects) from known directories.
+    const prefix = `${key}\\`;
+    const children = new Map<string, DirectoryEntry>();
+    for (const known of previewFs.keys()) {
+      if (!known.startsWith(prefix)) continue;
+      const rest = known.slice(prefix.length);
+      const seg = rest.split("\\")[0];
+      if (!seg) continue;
+      const childPath = `${clean}\\${seg}`;
+      if (!children.has(seg)) {
+        children.set(seg, previewDirEntry(childPath, seg, rest.includes("\\")));
+      }
+    }
+    list = [...children.values()];
+  }
+  const entries = list
+    .map((entry) => ({ ...entry }))
+    .sort((a, b) => {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+    });
+  return {
+    path: clean,
+    name: previewBaseName(clean),
+    entries,
+    total: entries.length,
+    truncated: false,
+  };
+}
+
+export function previewRenameFolder(rawPath: string, rawNewName: string): string {
+  ensurePreviewFs();
+  const oldPath = rawPath.trim().replace(/\//g, "\\").replace(/\\+$/, "");
+  const newName = rawNewName.trim();
+  const err = previewValidateFolderName(newName);
+  if (err) throw new Error(err);
+  const idx = oldPath.lastIndexOf("\\");
+  if (idx <= 0) throw new Error("只能重命名文件夹");
+  const parent = oldPath.slice(0, idx);
+  const oldName = oldPath.slice(idx + 1);
+  const newPath = `${parent}\\${newName}`;
+  if (newName === oldName) return oldPath;
+
+  const parentList = previewFs.get(previewFsKey(parent));
+  const siblingNames = parentList
+    ? parentList.filter((e) => previewFsKey(e.path) !== previewFsKey(oldPath)).map((e) => e.name.toLowerCase())
+    : FOLDERS.filter((f) => previewFsKey(f.path) !== previewFsKey(oldPath)).map((f) => f.name.toLowerCase());
+  // A case-only rename keeps the same folder; any other duplicate name is rejected.
+  if (newName.toLowerCase() !== oldName.toLowerCase() && siblingNames.includes(newName.toLowerCase())) {
+    throw new Error("同一位置已存在同名文件夹");
+  }
+
+  // Rewrite every path in the mock filesystem that lives under the renamed folder.
+  const oldLower = previewFsKey(oldPath);
+  const newLower = previewFsKey(newPath);
+  const rewritePath = (p: string): string => {
+    const lower = previewFsKey(p);
+    if (lower === oldLower) return newPath;
+    if (lower.startsWith(`${oldLower}\\`)) return newPath + p.slice(oldPath.length);
+    return p;
+  };
+  const moved = new Map<string, DirectoryEntry[]>();
+  for (const [key, entries] of [...previewFs.entries()]) {
+    const nextEntries = entries.map((e) => ({ ...e, path: rewritePath(e.path) }));
+    let nextKey = key;
+    if (key === oldLower) nextKey = newLower;
+    else if (key.startsWith(`${oldLower}\\`)) nextKey = newLower + key.slice(oldLower.length);
+    moved.set(nextKey, nextEntries);
+  }
+  if (parentList) {
+    const list = moved.get(previewFsKey(parent)) ?? [];
+    for (const entry of list) {
+      if (previewFsKey(entry.path) === newLower) {
+        entry.name = newName;
+        entry.path = newPath;
+      }
+    }
+    moved.set(previewFsKey(parent), list);
+  }
+  previewFs.clear();
+  for (const [k, v] of moved) previewFs.set(k, v);
+
+  // Keep the snapshot fixtures in sync for top-level folders.
+  for (const folder of FOLDERS) {
+    if (previewFsKey(folder.path) !== oldLower) continue;
+    folder.name = newName;
+    folder.path = newPath;
+    for (const file of folder.files) {
+      file.path = rewritePath(file.path);
+      file.parentFolder = newName;
+    }
+  }
+  return newPath;
 }

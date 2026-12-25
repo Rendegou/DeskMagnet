@@ -32,3 +32,12 @@ func TestParseHotkeys(t *testing.T) {
 		}
 	}
 }
+
+func TestToWin32Modifiers(t *testing.T) {
+	if got := toWin32Modifiers(modAlt); got != winModAlt {
+		t.Fatalf("modAlt -> %#x, want %#x", got, winModAlt)
+	}
+	if got := toWin32Modifiers(modCtrl | modShift | modWin); got != (winModControl | winModShift | winModWin) {
+		t.Fatalf("ctrl+shift+win -> %#x", got)
+	}
+}

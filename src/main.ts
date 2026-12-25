@@ -21,6 +21,7 @@ import {
 import type {
   DesktopItem,
   DesktopSnapshot,
+  DirectoryEntry,
   DriveStatus,
   FolderEntry,
   HotkeyScope,
@@ -209,6 +210,9 @@ interface AppState {
   inboxOpen: boolean;
   inboxIdx: number;
   editingFolderId: string | null;
+  dirView: DirViewState | null;
+  dirStack: DirViewState[];
+  dirOrigin: DirOriginState | null;
 
   snapshot: DesktopSnapshot;
   results: SearchResult[];
@@ -237,6 +241,9 @@ const state: AppState = {
   inboxOpen: false,
   inboxIdx: 0,
   editingFolderId: null,
+  dirView: null,
+  dirStack: [],
+  dirOrigin: null,
 
   snapshot: {
     desktopPath: "",
@@ -846,58 +853,56 @@ function openContextMenu(
   closeFolderCustomizer();
 
   const folder = isFolder ? state.snapshot.folders.find((f) => f.id === id) : undefined;
-  let item: DesktopItem | undefined;
-  if (!isFolder) {
+  let item: SearchResult | DesktopItem | undefined;
+  if (!folder) {
     item =
       state.snapshot.items.find((x) => x.id === id) ??
-      state.results.find((x) => x.id === id);
+      state.results.find((x) => x.id === id) ??
+      state.snapshot.folders.flatMap((f) => f.files).find((x) => x.id === id);
   }
   if (!folder && !item) return;
 
-  // Disk index results have a focused context menu (open, reveal, copy full path)
-  if (item && item.id.startsWith("disk:")) {
-    const diskPath = item.path;
-    const diskName = item.name;
+  const external = Boolean(item && (item.id.startsWith("disk:") || item.id.startsWith("fs:")));
+  const targetIsFolder = Boolean(folder) || item?.kind === "folder";
+  const name = folder ? folder.name : item!.name;
+  const targetPath = folder ? folder.path : item!.path;
+  const pinned = folder ? folder.pinned : Boolean(item?.pinned);
+
+  const renameItemHtml = targetIsFolder
+    ? `<button class="ctx-item" data-act="rename">
+        <span class="ctx-item-left"><span class="ctx-rename-ico">${RENAME_ICON_SVG}</span><span>${t("重命名文件夹…")}</span></span>
+      </button>`
+    : "";
+  const enterItemHtml =
+    targetIsFolder && (external || item)
+      ? `<button class="ctx-item" data-act="enter">
+          <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>${t("进入文件夹")}</span></span>
+        </button>`
+      : "";
+
+  // Disk-index / browsed-directory results: explicit open in Explorer first, then browse / rename.
+  if (external && item) {
     dom.contextMenu.innerHTML = `
-      <div class="ctx-meta-header"><span>${escapeHtml(diskName)}</span><span class="ctx-meta-val">${escapeHtml(item.ext || "FILE")}</span></div>
-      <button class="ctx-item" data-disk-act="open">
-        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>${t("打开")}</span></span>
+      <div class="ctx-meta-header"><span>${escapeHtml(name)}</span><span class="ctx-meta-val">${targetIsFolder ? t("文件夹") : escapeHtml(item.ext || "FILE")}</span></div>
+      <button class="ctx-item" data-act="open">
+        <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>${targetIsFolder ? t("打开（资源管理器）") : t("打开")}</span></span>
       </button>
-      <button class="ctx-item" data-disk-act="reveal">
+      ${enterItemHtml}
+      ${renameItemHtml}
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-act="reveal">
         <span class="ctx-item-left">${kubaiIcon("search", 14)}<span>${t("在资源管理器中定位")}</span></span>
       </button>
-      <div class="ctx-sep"></div>
-      <button class="ctx-item" data-disk-act="copy">
+      <button class="ctx-item" data-act="copy">
         <span class="ctx-item-left">${kubaiIcon("check", 14)}<span>${t("复制完整路径")}</span></span>
       </button>
     `;
-    dom.contextMenu.querySelectorAll<HTMLButtonElement>("[data-disk-act]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const act = btn.dataset.diskAct;
-        closeContextMenu();
-        if (act === "open") {
-          showToast(`${t("正在打开")} · ${diskName}`);
-          await deskApi.openPath(diskPath);
-        } else if (act === "reveal") {
-          await deskApi.revealPath(diskPath);
-        } else if (act === "copy") {
-          await deskApi.copyRawPath(diskPath);
-          showToast(t("已复制完整路径"));
-        }
-      });
-    });
-    positionContextMenu(clientX, clientY, anchor);
-    return;
-  }
-
-  const pinned = folder ? folder.pinned : Boolean(item?.pinned);
-  const name = folder ? folder.name : item!.name;
-
-  if (folder) {
+  } else if (folder) {
     dom.contextMenu.innerHTML = `
       <button class="ctx-item" data-act="open">
-        <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>${t("在资源管理器中打开")}</span></span>
+        <span class="ctx-item-left">${kubaiIcon("layers", 14)}<span>${t("打开（资源管理器）")}</span></span>
       </button>
+      ${renameItemHtml}
       <button class="ctx-item" data-act="reveal">
         <span class="ctx-item-left">${kubaiIcon("search", 14)}<span>${t("定位到桌面位置")}</span></span>
       </button>
@@ -927,6 +932,8 @@ function openContextMenu(
       <button class="ctx-item" data-act="open">
         <span class="ctx-item-left">${kubaiIcon("sparkles", 14)}<span>${t("打开")}</span></span>
       </button>
+      ${enterItemHtml}
+      ${renameItemHtml}
       <button class="ctx-item" data-act="reveal">
         <span class="ctx-item-left">${kubaiIcon("search", 14)}<span>${t("在资源管理器中定位")}</span></span>
       </button>
@@ -963,17 +970,28 @@ function openContextMenu(
   }
 
   dom.contextMenu.querySelectorAll<HTMLButtonElement>("[data-act]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", async (ev) => {
       const act = btn.dataset.act;
       closeContextMenu();
       switch (act) {
         case "open":
           showToast(`${t("正在打开")} · ${name}`);
-          if (isFolder) await deskApi.openFolderInExplorer(id);
-          else await deskApi.launchItem(id);
+          if (folder) await deskApi.openFolderInExplorer(folder.id);
+          else if (external && item) await deskApi.openPath(item.path);
+          else if (item) await deskApi.launchItem(item.id);
+          break;
+        case "enter":
+          if (item?.path) await enterBrowsePath(item.path, item.name);
+          break;
+        case "rename":
+          openRenameDialog(
+            { path: targetPath, name },
+            { x: ev.clientX || clientX, y: ev.clientY || clientY }
+          );
           break;
         case "reveal":
-          await deskApi.revealItem(id);
+          if (external && item) await deskApi.revealPath(item.path);
+          else await deskApi.revealItem(folder ? folder.id : item!.id);
           break;
         case "pin": {
           const nextPin = await deskApi.togglePin(id);
@@ -981,14 +999,16 @@ function openContextMenu(
           break;
         }
         case "customize":
-          openFolderCustomizer(id);
+          if (folder) openFolderCustomizer(folder.id);
           break;
         case "copy":
-          await deskApi.copyPath(id);
+          if (external && item) await deskApi.copyRawPath(item.path);
+          else await deskApi.copyPath(folder ? folder.id : item!.id);
           showToast(t("已复制完整路径"));
           break;
         case "trash": {
-          const trashed = await deskApi.trashItem(id);
+          if (external) break;
+          const trashed = await deskApi.trashItem(folder ? folder.id : item!.id);
           if (trashed) showToast(`${t("已移至回收站")} · ${name}`);
           break;
         }
@@ -1883,6 +1903,761 @@ function bindGroupBarEvents(groupBar: HTMLElement) {
   });
 }
 
+// =========================================================================
+// Launch Frosted-Glass Veil (refined ZCode-style first-show effect)
+// =========================================================================
+const launchStartedAt = performance.now();
+let bootReadyForLaunch = false;
+let launchRevealScheduled = false;
+let launchConsumed = false;
+
+function beginLaunchReveal() {
+  if (launchConsumed || launchRevealScheduled) return;
+  launchRevealScheduled = true;
+  const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  if (reduceMotion) {
+    launchConsumed = true;
+    document.body.classList.remove("launch-active", "launch-cold", "launch-reveal");
+    return;
+  }
+  const cold = document.body.classList.contains("launch-cold");
+  // Let the glass loading state breathe briefly even when the page boots fast (browser preview).
+  const minCold = cold ? Math.max(0, 420 - (performance.now() - launchStartedAt)) : 0;
+  window.setTimeout(() => {
+    launchConsumed = true;
+    launchRevealScheduled = false;
+    document.body.classList.remove("launch-cold");
+    document.body.classList.add("launch-reveal");
+    window.setTimeout(() => {
+      document.body.classList.remove("launch-active", "launch-reveal");
+    }, 820);
+  }, minCold);
+}
+
+// =========================================================================
+// In-App Directory Browsing + Real Folder Rename
+// =========================================================================
+interface DirViewState {
+  path: string;
+  name: string;
+  entries: DirectoryEntry[];
+  loading: boolean;
+  error: string;
+  truncated: boolean;
+  query: string;
+}
+
+interface DirOriginState {
+  view: string;
+  query: string;
+  typeTab: ResultType;
+  category: string;
+}
+
+interface RenameDialogTarget {
+  path: string;
+  name: string;
+}
+
+interface RenameSticker {
+  color: string;
+  dark: string;
+  stamp: string;
+  badge: string;
+  liveBadge: boolean;
+}
+
+let browseSeq = 0;
+let renameTarget: RenameDialogTarget | null = null;
+let renameSticker: RenameSticker | null = null;
+let renameAnchorPoint = { x: 0, y: 0 };
+
+const BROWSE_FOLDER_STAMPS = ["star", "spark", "hex", "book", "code", "layers", "doc", "hex", "book", "spark", "clip", "clip"];
+const BROWSE_EXT_COLORS: Record<string, string> = {
+  PDF: "#EF4444", DOC: "#2563EB", DOCX: "#2563EB", RTF: "#2563EB",
+  XLS: "#10B981", XLSX: "#10B981", CSV: "#10B981",
+  PPT: "#EA580C", PPTX: "#EA580C",
+  PNG: "#8B5CF6", JPG: "#8B5CF6", JPEG: "#8B5CF6", GIF: "#8B5CF6", WEBP: "#8B5CF6", SVG: "#8B5CF6", ICO: "#8B5CF6",
+  ZIP: "#F59E0B", RAR: "#F59E0B", "7Z": "#F59E0B",
+  EXE: "#475569", MSI: "#475569", LNK: "#475569",
+  TS: "#3B82F6", TSX: "#3B82F6", JS: "#F59E0B", JSON: "#F59E0B",
+  MD: "#0EA5E9", TXT: "#64748B", HTML: "#EA580C", CSS: "#8B5CF6", FIG: "#EC4899",
+};
+
+function stableHash(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+function browseFolderPalette(name: string) {
+  const idx = stableHash(name) % FOLDER_PALETTE.length;
+  const p = FOLDER_PALETTE[idx];
+  return { color: p.color, dark: p.dark, stamp: BROWSE_FOLDER_STAMPS[idx % BROWSE_FOLDER_STAMPS.length] };
+}
+
+function browseFolderBadge(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "📁";
+  if (/^[A-Za-z0-9 _.-]+$/.test(trimmed)) return trimmed.slice(0, 2).toUpperCase();
+  return Array.from(trimmed).slice(0, 1).join("");
+}
+
+function browseExtColor(ext: string): string {
+  return BROWSE_EXT_COLORS[ext.toUpperCase()] || "#64748B";
+}
+
+function dirBaseName(p: string): string {
+  const clean = p.trim().replace(/[\\/]+$/, "");
+  const idx = Math.max(clean.lastIndexOf("\\"), clean.lastIndexOf("/"));
+  return idx >= 0 ? clean.slice(idx + 1) || clean : clean;
+}
+
+function dirParent(p: string): string {
+  const clean = p.trim().replace(/[\\/]+$/, "");
+  const idx = Math.max(clean.lastIndexOf("\\"), clean.lastIndexOf("/"));
+  return idx > 0 ? clean.slice(0, idx) : clean;
+}
+
+function sameDirPath(a: string, b: string): boolean {
+  const norm = (s: string) => s.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  return Boolean(a && b) && norm(a) === norm(b);
+}
+
+function entryHighlight(name: string, token: string): { from: number; to: number } {
+  if (!token) return { from: -1, to: -1 };
+  const idx = name.toLowerCase().indexOf(token);
+  if (idx < 0) return { from: -1, to: -1 };
+  const from = Array.from(name.slice(0, idx)).length;
+  const len = Array.from(name.slice(idx, idx + token.length)).length;
+  return { from, to: from + len };
+}
+
+function browseEntryToResult(entry: DirectoryEntry, token: string): SearchResult {
+  const hl = entryHighlight(entry.name, token);
+  if (entry.isDir) {
+    const pal = browseFolderPalette(entry.name);
+    return {
+      id: `fs:${entry.path}`,
+      name: entry.name,
+      rawName: entry.name,
+      path: entry.path,
+      kind: "folder",
+      ext: "DIR",
+      category: "folder",
+      tilt: ((stableHash(entry.name + entry.path) % 33) - 16) * 0.15,
+      iconUrl: "",
+      badgeColor: pal.color,
+      folderColor: pal.color,
+      folderDark: pal.dark,
+      folderStamp: pal.stamp,
+      folderBadge: browseFolderBadge(entry.name),
+      itemCount: 0,
+      pinned: false,
+      launchCount: 0,
+      lastLaunched: 0,
+      modTime: entry.modTime,
+      size: 0,
+      isPublic: false,
+      isNew: false,
+      useNativeIcon: false,
+      score: 0,
+      highlightFrom: hl.from,
+      highlightTo: hl.to,
+    };
+  }
+  return {
+    id: `fs:${entry.path}`,
+    name: entry.name,
+    rawName: entry.name,
+    path: entry.path,
+    kind: "file",
+    ext: entry.ext || "FILE",
+    category: "file",
+    tilt: 0,
+    iconUrl: "",
+    badgeColor: browseExtColor(entry.ext || ""),
+    pinned: false,
+    launchCount: 0,
+    lastLaunched: 0,
+    modTime: entry.modTime,
+    size: entry.size,
+    isPublic: false,
+    isNew: false,
+    useNativeIcon: false,
+    score: 0,
+    highlightFrom: hl.from,
+    highlightTo: hl.to,
+  };
+}
+
+function applyBrowseFilter() {
+  if (!state.dirView) return;
+  const dv = state.dirView;
+  if (dv.loading) return;
+  if (dv.error) {
+    renderedPageItems.clear();
+    state.results = [];
+    dom.magnetGrid.innerHTML = `<div class="empty-state">${kubaiIcon("sparkles", 24)}<span>${escapeHtml(`${t("无法读取目录：")}${dv.error}`)}</span></div>`;
+    renderFooter();
+    return;
+  }
+  const tokens = state.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const filtered = dv.entries.filter((entry) => {
+    const lower = entry.name.toLowerCase();
+    return tokens.every((tok) => lower.includes(tok));
+  });
+  const token = tokens[0] ?? "";
+  state.driveMerged = false;
+  state.drivePending = false;
+  state.results = filtered.map((entry) => browseEntryToResult(entry, token));
+  const pages = totalGridPages();
+  if (state.page >= pages) state.page = Math.max(0, pages - 1);
+  renderGrid({ useFlip: false });
+  renderFooter();
+}
+
+async function loadBrowseDir(path: string, name?: string, keepQuery = false) {
+  const seq = ++browseSeq;
+  const keepQueryValue = keepQuery ? state.query : "";
+  if (!keepQuery) {
+    state.query = "";
+    state.page = 0;
+    state.selectedIdx = 0;
+  }
+  state.dirView = {
+    path,
+    name: name || dirBaseName(path),
+    entries: state.dirView && sameDirPath(state.dirView.path, path) && keepQuery ? state.dirView.entries : [],
+    loading: true,
+    error: "",
+    truncated: false,
+    query: keepQueryValue,
+  };
+  state.results = [];
+  state.drivePending = false;
+  state.driveMerged = false;
+  renderStageHeader();
+  dom.stageFooter.innerHTML = "";
+  dom.magnetGrid.innerHTML = `<div class="empty-state">${kubaiIcon("sparkles", 24)}<span>${escapeHtml(t("正在读取目录..."))}</span></div>`;
+  try {
+    const listing = await deskApi.listDirectory(path);
+    if (seq !== browseSeq || !state.dirView) return;
+    state.dirView = {
+      path: listing.path || path,
+      name: listing.name || name || dirBaseName(path),
+      entries: listing.entries ?? [],
+      loading: false,
+      error: "",
+      truncated: Boolean(listing.truncated),
+      query: keepQueryValue,
+    };
+  } catch (err) {
+    if (seq !== browseSeq || !state.dirView) return;
+    state.dirView = {
+      ...state.dirView,
+      loading: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+  if (state.dirView) {
+    renderStageHeader();
+    applyBrowseFilter();
+  }
+}
+
+async function enterBrowsePath(path: string, name?: string) {
+  const clean = path.trim();
+  if (!clean) return;
+  const top = state.snapshot.folders.find((f) => sameDirPath(f.path, clean));
+  if (top) {
+    if (state.dirView) exitBrowse(false);
+    ensureFolderRailPage(top.id);
+    selectView(top.id);
+    void deskApi.visitFolder(top.id);
+    return;
+  }
+  if (state.snapshot.desktopPath && sameDirPath(state.snapshot.desktopPath, clean)) {
+    if (state.dirView) exitBrowse(false);
+    selectView("all");
+    return;
+  }
+  if (state.dirView && sameDirPath(state.dirView.path, clean)) return;
+  // Walking up via a breadcrumb: reuse the cached ancestor instead of stacking duplicates.
+  const ancestorIdx = state.dirStack.findIndex((entry) => sameDirPath(entry.path, clean));
+  if (ancestorIdx >= 0) {
+    const target = state.dirStack[ancestorIdx];
+    state.dirStack = state.dirStack.slice(0, ancestorIdx);
+    state.dirView = target;
+    state.query = target.query || "";
+    state.page = 0;
+    state.selectedIdx = 0;
+    closeContextMenu();
+    renderStageHeader();
+    applyBrowseFilter();
+    return;
+  }
+  if (!state.dirView) {
+    state.dirOrigin = {
+      view: state.activeView,
+      query: state.query,
+      typeTab: state.typeTab,
+      category: state.category,
+    };
+    state.dirStack = [];
+  } else {
+    state.dirStack.push({ ...state.dirView, query: state.query });
+  }
+  closeContextMenu();
+  hideTooltip();
+  await loadBrowseDir(clean, name);
+}
+
+function browseBack() {
+  closeContextMenu();
+  if (state.dirStack.length > 0) {
+    const prev = state.dirStack.pop()!;
+    state.dirView = prev;
+    state.query = prev.query || "";
+    state.page = 0;
+    state.selectedIdx = 0;
+    renderStageHeader();
+    applyBrowseFilter();
+    return;
+  }
+  exitBrowse(true);
+}
+
+function exitBrowse(restore: boolean) {
+  if (!state.dirView && state.dirStack.length === 0) return;
+  const origin = state.dirOrigin;
+  state.dirView = null;
+  state.dirStack = [];
+  state.dirOrigin = null;
+  browseSeq++;
+  state.query = origin?.query ?? "";
+  state.page = 0;
+  state.selectedIdx = 0;
+  if (restore && origin) {
+    state.activeView = origin.view;
+    state.category = origin.category;
+    state.typeTab = origin.typeTab;
+    dom.stageBody.hidden = false;
+    dom.settingsStage.hidden = true;
+    updateRailActivePill();
+    renderStageHeader();
+    void runBackendSearch({ stagger: true });
+    return;
+  }
+  renderStageHeader();
+}
+
+function goHomeFromBrowse() {
+  if (state.dirView || state.dirStack.length > 0) exitBrowse(false);
+  state.query = "";
+  state.page = 0;
+  state.selectedIdx = 0;
+  if (state.activeView !== "all") {
+    state.activeView = "all";
+    dom.stageBody.hidden = false;
+    dom.settingsStage.hidden = true;
+    updateRailActivePill();
+    renderStageHeader();
+  } else {
+    updateRailActivePill();
+    renderStageHeader();
+  }
+  void runBackendSearch({ stagger: true });
+}
+
+function buildDirBreadcrumbs(path: string): { label: string; path: string }[] {
+  const norm = path.trim().replace(/\//g, "\\").replace(/\\+$/, "");
+  const desktopBase = (state.snapshot.desktopPath || "").replace(/\\+$/, "");
+  const crumbs: { label: string; path: string }[] = [];
+  if (desktopBase && norm.toLowerCase().startsWith(desktopBase.toLowerCase() + "\\")) {
+    const rel = norm.slice(desktopBase.length + 1).split("\\").filter(Boolean);
+    let acc = desktopBase;
+    for (const seg of rel) {
+      acc += "\\" + seg;
+      crumbs.push({ label: seg, path: acc });
+    }
+    return crumbs;
+  }
+  const parts = norm.split("\\").filter(Boolean);
+  if (parts.length && /^[A-Za-z]:$/.test(parts[0])) {
+    let acc = parts[0];
+    crumbs.push({ label: `${parts[0]}\\`, path: `${parts[0]}\\` });
+    for (let i = 1; i < parts.length; i++) {
+      acc += "\\" + parts[i];
+      crumbs.push({ label: parts[i], path: acc });
+    }
+    return crumbs;
+  }
+  let acc = "";
+  for (const seg of parts) {
+    acc = acc ? `${acc}\\${seg}` : seg;
+    crumbs.push({ label: seg, path: acc });
+  }
+  return crumbs;
+}
+
+function renderDirHeader() {
+  if (!state.dirView) return;
+  const dv = state.dirView;
+  const crumbs = buildDirBreadcrumbs(dv.path);
+  const crumbHtml = crumbs
+    .map((crumb, idx) => {
+      const last = idx === crumbs.length - 1;
+      return `<span class="dir-crumb-sep">/</span><button class="dir-crumb${last ? " is-current" : ""}" data-dir-path="${escapeAttr(crumb.path)}" ${last ? 'title="' + escapeAttr(dv.path) + '"' : ""}>${escapeHtml(crumb.label)}</button>`;
+    })
+    .join("");
+  const countText = dv.loading
+    ? "…"
+    : state.query.trim()
+      ? `${state.results.length} / ${dv.entries.length} ${t("项")}`
+      : `${dv.entries.length} ${t("项")}`;
+  dom.stageHeader.innerHTML = `
+    <div class="folder-bar dir-bar">
+      <button id="dirBackBtn" class="back-pill" title="${t("返回")}">${kubaiIcon("arrowLeft", 14)}<span>${state.dirStack.length > 0 ? t("上一级") : t("返回")}</span></button>
+      <div class="dir-crumbs">
+        <button class="dir-crumb dir-crumb-home" id="dirHomeCrumb">${escapeHtml(t("全部桌面"))}</button>
+        ${crumbHtml}
+      </div>
+      <span class="folder-count-pill">${escapeHtml(countText)}</span>
+      <button id="dirOpenExplorerBtn" class="folder-open-btn" title="${t("在资源管理器中打开")}">${t("打开目录")}</button>
+    </div>
+    <div class="search-box" style="max-width:200px;">
+      ${kubaiIcon("search", 16)}
+      <input id="searchInput" class="search-input" type="text" placeholder="${t("筛选当前文件夹...")}" value="${escapeAttr(state.query)}" autocomplete="off" spellcheck="false" />
+      <button id="searchClear" class="search-clear${state.query ? " visible" : ""}" aria-label="${t("清除")}">${kubaiIcon("x", 12)}</button>
+    </div>
+  `;
+  document.getElementById("dirBackBtn")?.addEventListener("click", browseBack);
+  document.getElementById("dirHomeCrumb")?.addEventListener("click", goHomeFromBrowse);
+  dom.stageHeader.querySelectorAll<HTMLElement>("[data-dir-path]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const target = el.dataset.dirPath;
+      if (target && !sameDirPath(target, state.dirView?.path || "")) void enterBrowsePath(target);
+    });
+  });
+  document.getElementById("dirOpenExplorerBtn")?.addEventListener("click", () => {
+    if (!state.dirView) return;
+    showToast(`${t("正在打开")} · ${state.dirView.name}`);
+    void deskApi.openPath(state.dirView.path);
+  });
+
+  const input = document.getElementById("searchInput") as HTMLInputElement | null;
+  const clearBtn = document.getElementById("searchClear") as HTMLButtonElement | null;
+  if (input && clearBtn) {
+    let dirFilterTimer: number | null = null;
+    const apply = (immediate: boolean) => {
+      state.query = input.value;
+      state.page = 0;
+      state.selectedIdx = 0;
+      clearBtn.classList.toggle("visible", Boolean(state.query));
+      if (dirFilterTimer !== null) {
+        window.clearTimeout(dirFilterTimer);
+        dirFilterTimer = null;
+      }
+      if (immediate || !state.query) {
+        applyBrowseFilter();
+      } else {
+        dirFilterTimer = window.setTimeout(() => {
+          dirFilterTimer = null;
+          applyBrowseFilter();
+        }, 60);
+      }
+    };
+    let composing = false;
+    input.addEventListener("compositionstart", () => {
+      composing = true;
+    });
+    input.addEventListener("compositionend", () => {
+      composing = false;
+      apply(true);
+    });
+    input.addEventListener("input", () => {
+      if (composing) {
+        clearBtn.classList.toggle("visible", Boolean(input.value));
+        return;
+      }
+      apply(false);
+    });
+    clearBtn.addEventListener("click", () => {
+      composing = false;
+      input.value = "";
+      input.focus();
+      apply(true);
+    });
+  }
+}
+
+// =========================================================================
+// Rename Folder Dialog (browser-preview validation + backend os.Rename)
+// =========================================================================
+const RENAME_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+
+function validateRenameName(raw: string, target: RenameDialogTarget): string {
+  const name = raw.trim();
+  if (!name) return t("名称不能为空");
+  if (Array.from(name).length > 255) return t("名称过长（最多 255 个字符）");
+  if (/[\\/:*?"<>|]/.test(name)) return t('名称不能包含 \\ / : * ? " < > | 中的字符');
+  if (/\.$/.test(name)) return t("名称不能以空格或句点结尾");
+  const base = name.split(".")[0].toLowerCase();
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(base)) return t("这是 Windows 保留设备名，不能使用");
+  if (name !== target.name) {
+    const parent = dirParent(target.path);
+    const lower = name.toLowerCase();
+    let duplicate = false;
+    if (state.dirView && sameDirPath(state.dirView.path, parent)) {
+      duplicate = state.dirView.entries.some(
+        (entry) => !sameDirPath(entry.path, target.path) && entry.name.toLowerCase() === lower
+      );
+    } else {
+      duplicate = state.snapshot.folders.some(
+        (folder) => sameDirPath(dirParent(folder.path), parent) && !sameDirPath(folder.path, target.path) && folder.name.toLowerCase() === lower
+      );
+    }
+    if (duplicate) return t("同一位置已存在同名文件夹");
+  }
+  return "";
+}
+
+function updateRenamePreview(trimmed: string) {
+  const target = renameTarget;
+  if (!target) return;
+  const displayName = trimmed || target.name;
+  const newNameEl = document.getElementById("renameNewName");
+  if (newNameEl) {
+    newNameEl.textContent = displayName;
+    newNameEl.classList.toggle("is-changed", Boolean(trimmed) && trimmed !== target.name);
+  }
+  const iconEl = document.getElementById("renameIcon");
+  if (iconEl && renameSticker) {
+    const badge = renameSticker.liveBadge ? browseFolderBadge(displayName) : renameSticker.badge;
+    iconEl.innerHTML = makeFolderMagnet(
+      renameSticker.color,
+      renameSticker.dark,
+      renameSticker.stamp,
+      32,
+      badge
+    );
+  }
+}
+
+function setRenameError(message: string, shake = false) {
+  if (!renameTarget) return;
+  const statusEl = document.getElementById("renameError");
+  const row = document.getElementById("renameRow");
+  const confirmBtn = document.getElementById("renameConfirm") as HTMLButtonElement | null;
+  const input = document.getElementById("renameInput") as HTMLInputElement | null;
+  const trimmed = (input?.value ?? "").trim();
+  const unchanged = Boolean(trimmed) && trimmed === renameTarget.name;
+  if (statusEl) {
+    statusEl.classList.toggle("is-error", Boolean(message));
+    statusEl.textContent = message
+      ? message
+      : unchanged
+        ? t("尚未修改名称")
+        : t("将直接修改磁盘上的真实文件夹名称");
+  }
+  if (row) {
+    row.classList.toggle("is-error", Boolean(message));
+    if (message && shake) {
+      row.classList.remove("is-error");
+      void row.offsetWidth;
+      row.classList.add("is-error");
+    }
+  }
+  if (confirmBtn) {
+    confirmBtn.disabled = Boolean(message) || unchanged || !trimmed;
+    confirmBtn.textContent = t("重命名");
+  }
+  updateRenamePreview(trimmed);
+}
+
+function refreshRenameValidation(shake = false) {
+  if (!renameTarget) return "";
+  const input = document.getElementById("renameInput") as HTMLInputElement | null;
+  const message = validateRenameName(input?.value ?? "", renameTarget);
+  setRenameError(message, shake);
+  return message;
+}
+
+function positionRenameCard() {
+  const overlay = document.getElementById("renameOverlay");
+  const card = document.getElementById("renameDialog");
+  if (!overlay || !card || overlay.hidden) return;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const gap = 8;
+  const margin = 12;
+  const rect = card.getBoundingClientRect();
+  const anchorX = renameAnchorPoint.x;
+  const anchorY = renameAnchorPoint.y;
+  let left = anchorX - Math.min(rect.width * 0.36, 120);
+  let top = anchorY + gap;
+  let originY = "top";
+  if (top + rect.height > vh - margin) {
+    top = anchorY - rect.height - gap;
+    originY = "bottom";
+  }
+  if (top < margin) {
+    // No room above or below the anchor: fall back to vertical center.
+    top = Math.max(margin, (vh - rect.height) / 2);
+    originY = "center";
+  }
+  top = Math.min(top, Math.max(margin, vh - rect.height - margin));
+  left = Math.min(Math.max(left, margin), Math.max(margin, vw - rect.width - margin));
+  const originX = Math.min(Math.max(anchorX - left, 20), Math.max(20, rect.width - 20));
+  card.style.left = `${Math.round(left)}px`;
+  card.style.top = `${Math.round(top)}px`;
+  card.style.setProperty("--rename-origin", `${Math.round(originX)}px ${originY}`);
+  card.style.setProperty(
+    "--rename-shift",
+    originY === "bottom" ? "6px" : originY === "center" ? "0px" : "-6px"
+  );
+}
+
+function openRenameDialog(target: RenameDialogTarget, anchor?: { x: number; y: number }) {
+  renameTarget = target;
+  renameAnchorPoint = anchor ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+  const overlay = document.getElementById("renameOverlay");
+  const dialog = document.getElementById("renameDialog");
+  const input = document.getElementById("renameInput") as HTMLInputElement | null;
+  const oldPathEl = document.getElementById("renameOldPath");
+  const pathEl = document.getElementById("renamePath");
+  if (!overlay || !input) return;
+
+  const folder = state.snapshot.folders.find((f) => sameDirPath(f.path, target.path));
+  if (folder) {
+    renameSticker = {
+      color: folder.color || "#3B82F6",
+      dark: folder.darkColor || "#2563EB",
+      stamp: folder.stamp || "star",
+      badge: folder.badge || browseFolderBadge(target.name),
+      liveBadge: !folder.customBadge,
+    };
+  } else {
+    const pal = browseFolderPalette(target.name);
+    renameSticker = {
+      color: pal.color,
+      dark: pal.dark,
+      stamp: pal.stamp,
+      badge: "",
+      liveBadge: true,
+    };
+  }
+  dialog?.style.setProperty("--rename-color", renameSticker.color);
+
+  const setDialogText = (id: string, value: string) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  };
+  setDialogText("renameKickerText", t("重命名文件夹"));
+  setDialogText("renameConfirm", t("重命名"));
+
+  const clean = target.path.replace(/[\\/]+$/, "");
+  const sepIdx = Math.max(clean.lastIndexOf("\\"), clean.lastIndexOf("/"));
+  const dirText = sepIdx >= 0 ? clean.slice(0, sepIdx + 1) : "";
+  if (oldPathEl) oldPathEl.textContent = dirText || target.path;
+  if (pathEl) pathEl.title = target.path;
+
+  input.placeholder = t("输入新的文件夹名称");
+  input.value = target.name;
+  overlay.hidden = false;
+  positionRenameCard();
+  refreshRenameValidation();
+  requestAnimationFrame(() => {
+    positionRenameCard();
+    input.focus();
+    input.select();
+  });
+}
+
+function closeRenameDialog() {
+  const overlay = document.getElementById("renameOverlay");
+  if (overlay) overlay.hidden = true;
+  renameTarget = null;
+  renameSticker = null;
+}
+
+async function confirmRenameDialog() {
+  if (!renameTarget) return;
+  const message = refreshRenameValidation(true);
+  if (message) return;
+  const input = document.getElementById("renameInput") as HTMLInputElement | null;
+  const newName = (input?.value ?? "").trim();
+  const target = renameTarget;
+  if (newName === target.name) {
+    closeRenameDialog();
+    return;
+  }
+  const confirmBtn = document.getElementById("renameConfirm") as HTMLButtonElement | null;
+  if (confirmBtn) confirmBtn.disabled = true;
+  try {
+    await deskApi.renameFolder(target.path, newName);
+    closeRenameDialog();
+    showToast(`${t("已重命名文件夹")} · ${target.name} → ${newName}`);
+    if (!deskApi.isNative()) {
+      // Browser preview: push updated fixtures back into app state.
+      const snap = await deskApi.refresh();
+      state.snapshot = snap;
+      renderRail(0, true);
+      if (state.dirView) {
+        await loadBrowseDir(state.dirView.path, state.dirView.name, true);
+      } else if (state.activeView !== "__settings__") {
+        renderInboxDrawer();
+        renderStageHeader();
+        void runBackendSearch({ useFlip: true });
+      }
+    } else if (state.dirView) {
+      // Native broadcast usually reloads the listing; refresh defensively if browsing.
+      void loadBrowseDir(state.dirView.path, state.dirView.name, true);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    setRenameError(msg, true);
+  } finally {
+    if (renameTarget) refreshRenameValidation();
+  }
+}
+
+function bindRenameDialogEvents() {
+  const input = document.getElementById("renameInput") as HTMLInputElement | null;
+  const confirmBtn = document.getElementById("renameConfirm");
+  const closeBtn = document.getElementById("renameClose");
+  const overlay = document.getElementById("renameOverlay");
+  if (!input || !overlay) return;
+  input.addEventListener("input", () => refreshRenameValidation());
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.isComposing) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void confirmRenameDialog();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      closeRenameDialog();
+    }
+  });
+  confirmBtn?.addEventListener("click", () => void confirmRenameDialog());
+  closeBtn?.addEventListener("click", closeRenameDialog);
+  overlay.addEventListener("mousedown", (e) => {
+    if (e.target === overlay) closeRenameDialog();
+  });
+  overlay.addEventListener("contextmenu", (e) => {
+    if (e.target === overlay) {
+      e.preventDefault();
+      closeRenameDialog();
+    }
+  });
+  window.addEventListener("resize", positionRenameCard);
+}
+
 function stageSearchPlaceholder(): string {
   return t("搜索应用、文件或拼音（如 chrome / code / bgw）...");
 }
@@ -1892,7 +2667,11 @@ function renderStageHeader() {
     | (HTMLElement & { __tagCleanup?: () => void })
     | null;
   previousGroupBar?.__tagCleanup?.();
-  dom.stageHeader.classList.toggle("has-tabs", state.activeView === "all");
+  dom.stageHeader.classList.toggle("has-tabs", state.activeView === "all" && !state.dirView);
+  if (state.dirView) {
+    renderDirHeader();
+    return;
+  }
   if (state.activeView === "__settings__") {
     dom.stageHeader.innerHTML = `
       <div class="folder-bar">
@@ -2095,6 +2874,10 @@ async function mergeDriveSearch(
 }
 
 async function runBackendSearch(opts: BackendSearchOpts = {}, driveDelayMs = 0) {
+  if (state.dirView) {
+    applyBrowseFilter();
+    return;
+  }
   const seq = ++searchSeq;
   if (driveSearchTimer !== null) {
     window.clearTimeout(driveSearchTimer);
@@ -2193,7 +2976,7 @@ function getNewInboxItems(): DesktopItem[] {
 
 function renderInboxDrawer() {
   const newItems = getNewInboxItems();
-  if (newItems.length === 0 || !state.inboxOpen || state.activeView === "__settings__") {
+  if (newItems.length === 0 || !state.inboxOpen || state.activeView === "__settings__" || state.dirView) {
     state.inboxOpen = newItems.length > 0 && state.inboxOpen;
     dom.inboxDrawer.hidden = true;
     dom.stageBody.classList.remove("has-inbox");
@@ -2397,7 +3180,12 @@ function renderGrid({
   if (pageItems.length === 0) {
     renderedPageItems.clear();
     let hint: string;
-    if (!state.query.trim()) {
+    if (state.dirView) {
+      if (state.dirView.loading) hint = t("正在读取目录...");
+      else if (state.dirView.error) hint = `${t("无法读取目录：")}${state.dirView.error}`;
+      else if (!state.query.trim()) hint = t("这个文件夹是空的");
+      else hint = t("当前文件夹内没有匹配的项目");
+    } else if (!state.query.trim()) {
       hint =
         state.category === "all"
           ? t("当前分类下暂无桌面项目")
@@ -2450,7 +3238,8 @@ function renderGrid({
   renderedPageItems.clear();
 
   const frag = document.createDocumentFragment();
-  const mergedSources = state.activeView === "all" && state.driveMerged;
+  const inBrowse = Boolean(state.dirView);
+  const mergedSources = !inBrowse && state.activeView === "all" && state.driveMerged;
   pageItems.forEach((item, idx) => {
     renderedPageItems.set(item.id, item);
     const sourceLabel = item.category === "disk" ? t("已索引磁盘") : t("桌面");
@@ -2459,7 +3248,7 @@ function renderGrid({
         ? `${sourceLabel} · ${item.parentFolder}`
         : sourceLabel
       : item.parentFolder;
-    const hasSubtag = state.activeView === "all" && Boolean(tagText);
+    const hasSubtag = !inBrowse && state.activeView === "all" && Boolean(tagText);
     const isSelected = idx === state.selectedIdx && Boolean(state.query);
     const cardKey = `${iconRenderKey}:${hasSubtag ? "1" : "0"}:${mergedSources ? "m" : "n"}:${item.modTime}:${item.pinned ? "1" : "0"}:${item.isNew ? "1" : "0"}:${item.folderColor || ""}:${item.folderBadge || ""}`;
 
@@ -2552,20 +3341,26 @@ function renderGrid({
 }
 
 function activateItem(item: SearchResult) {
-  if (item.id.startsWith("disk:")) {
-    showToast(`${t("正在打开")} · ${item.name}`);
-    void deskApi.openPath(item.path);
-    return;
-  }
   if (item.kind === "folder") {
-    // If clicking a top-level folder magnet inside grid, enter its folder view & bubble frecency!
+    // Top-level desktop folder magnet: enter its native snapshot folder view.
     const topFolder = state.snapshot.folders.find((f) => f.id === item.id);
     if (topFolder) {
+      if (state.dirView) exitBrowse(false);
       ensureFolderRailPage(topFolder.id);
       selectView(topFolder.id);
       void deskApi.visitFolder(topFolder.id);
       return;
     }
+    // Nested desktop folders / disk folders / browsed subfolders: browse in-app first.
+    if (item.path) {
+      void enterBrowsePath(item.path, item.name);
+      return;
+    }
+  }
+  if (item.id.startsWith("disk:") || item.id.startsWith("fs:")) {
+    showToast(`${t("正在打开")} · ${item.name}`);
+    void deskApi.openPath(item.path);
+    return;
   }
   showToast(`${t("正在打开")} · ${item.name}`);
   void deskApi.launchItem(item.id);
@@ -2596,9 +3391,10 @@ function renderFooter() {
       : `${state.settings.hotkey} · ${scopeTag}`;
   const newCount = getNewInboxItems().length;
   const hiddenIcons = state.settings.hideDesktopIcons;
+  const inBrowse = Boolean(state.dirView);
 
   const inboxPillHtml =
-    newCount > 0
+    !inBrowse && newCount > 0
       ? `<button id="inboxTogglePill" class="inbox-pill${state.inboxOpen ? " is-open" : ""}" title="${t("查看待整理的桌面新增项")}">
           <span class="inbox-pulse-dot" aria-hidden="true"></span>
           <span>${t("新增")} ${newCount}</span>
@@ -2614,20 +3410,28 @@ function renderFooter() {
     </button>
   `;
 
-  const driveSearchActive = shouldSearchDrives({
-    activeView: state.activeView,
-    group: state.category,
-    query: state.query,
-    drives: state.drives,
-  });
-  const totalText = `${t("共")} ${state.results.length} ${t("项")}${
-    driveSearchActive ? ` · ${t("已搜索磁盘索引")}` : ""
-  }`;
+  const driveSearchActive =
+    !inBrowse &&
+    shouldSearchDrives({
+      activeView: state.activeView,
+      group: state.category,
+      query: state.query,
+      drives: state.drives,
+    });
+  const dirChipHtml = state.dirView
+    ? `<span class="dir-chip" title="${escapeAttr(state.dirView.path)}">${kubaiIcon("layers", 12)}<span>${escapeHtml(state.dirView.name)}</span></span>`
+    : "";
+  const totalText = state.dirView
+    ? `${t("共")} ${state.results.length} ${t("项")}${state.dirView.truncated ? ` · ${t("仅显示前")} ${state.dirView.entries.length} ${t("项")}` : ""}`
+    : `${t("共")} ${state.results.length} ${t("项")}${
+        driveSearchActive ? ` · ${t("已搜索磁盘索引")}` : ""
+      }`;
 
   const leftHint = `
     <div class="footer-left">
       <span class="kbd-chip" title="${escapeAttr(kbdTitle)}">${escapeHtml(state.settings.hotkey)} · ${scopeTag}${gameHint}</span>
-      ${hideIconsBtnHtml}
+      ${dirChipHtml}
+      ${inBrowse ? "" : hideIconsBtnHtml}
       ${inboxPillHtml}
       <span class="footer-hint footer-total">${totalText}</span>
     </div>
@@ -3230,10 +4034,16 @@ function formatKeyEventToAccel(e: KeyboardEvent): string | null {
 // View Switching & Visibility Transitions
 // =========================================================================
 function selectView(viewId: string) {
-  if (state.activeView === viewId) return;
+  if (state.activeView === viewId && !state.dirView && state.dirStack.length === 0) return;
   stopHotkeyRecording();
   closeContextMenu();
   closeFolderCustomizer();
+  if (state.dirView || state.dirStack.length > 0) {
+    state.dirView = null;
+    state.dirStack = [];
+    state.dirOrigin = null;
+    browseSeq++;
+  }
   state.activeView = viewId;
   state.query = "";
   state.page = 0;
@@ -3280,6 +4090,7 @@ function setPanelVisible(open: boolean) {
     const sSeg = document.getElementById("settingsSeg");
     if (sSeg) updateSegThumb(sSeg, "settingsSegThumb", `[data-tab="${state.settingsTab}"]`);
   });
+  if (bootReadyForLaunch) beginLaunchReveal();
 }
 
 // =========================================================================
@@ -3472,7 +4283,10 @@ function bindGlobalEvents() {
     // Esc: close menu/customizer -> clear search -> exit settings/folder -> hide floating island
     if (e.key === "Escape") {
       e.preventDefault();
-      if (!dom.contextMenu.hidden) {
+      const renameOverlay = document.getElementById("renameOverlay");
+      if (renameOverlay && !renameOverlay.hidden) {
+        closeRenameDialog();
+      } else if (!dom.contextMenu.hidden) {
         closeContextMenu();
       } else if (!dom.folderCustomizer.hidden) {
         closeFolderCustomizer();
@@ -3480,7 +4294,10 @@ function bindGlobalEvents() {
         state.query = "";
         state.page = 0;
         renderStageHeader();
-        void runBackendSearch({ useFlip: true });
+        if (state.dirView) applyBrowseFilter();
+        else void runBackendSearch({ useFlip: true });
+      } else if (state.dirView) {
+        browseBack();
       } else if (state.activeView !== "all") {
         selectView("all");
       } else {
@@ -3511,6 +4328,7 @@ async function boot() {
   }
 
   bindGlobalEvents();
+  bindRenameDialogEvents();
 
   // Subscribe to Go backend live push events
   deskApi.onPanelVisibility((open) => setPanelVisible(open));
@@ -3545,6 +4363,10 @@ async function boot() {
   deskApi.onDesktopUpdated((snap) => {
     state.snapshot = snap;
     renderRail(0, true);
+    if (state.dirView) {
+      void loadBrowseDir(state.dirView.path, state.dirView.name, true);
+      return;
+    }
     if (state.editingFolderId) {
       const updated = snap.folders.find((f) => f.id === state.editingFolderId);
       if (updated) renderFolderCustomizer(updated);
@@ -3591,9 +4413,12 @@ async function boot() {
     showToast(t("桌面数据加载失败，请重试"));
   }
 
+  bootReadyForLaunch = true;
   // Show immediately in browser preview mode; in native MyGo, wait for panel:visibility event
   if (!deskApi.isNative()) {
     setPanelVisible(true);
+  } else if (state.isOpen) {
+    beginLaunchReveal();
   }
 }
 

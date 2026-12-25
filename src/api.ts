@@ -2,6 +2,8 @@ import { isMyGo } from "mygo-runtime";
 import { Desk, events } from "./mygo";
 import {
   previewDriveStatuses,
+  previewListDirectory,
+  previewRenameFolder,
   previewSearch,
   previewSearchDrives,
   previewSetDriveEnabled,
@@ -10,6 +12,7 @@ import {
 import type {
   BootstrapPayload,
   DesktopSnapshot,
+  DirectoryListing,
   DriveSearchResponse,
   DriveStatus,
   SearchResponse,
@@ -81,6 +84,16 @@ export const deskApi = {
   async openFolderInExplorer(id: string): Promise<void> {
     if (!isMyGo()) return;
     return Desk.openFolderInExplorer(id);
+  },
+
+  async listDirectory(path: string): Promise<DirectoryListing> {
+    if (!isMyGo()) return previewListDirectory(path);
+    return (await Desk.listDirectory(path)) as unknown as DirectoryListing;
+  },
+
+  async renameFolder(path: string, newName: string): Promise<string> {
+    if (!isMyGo()) return previewRenameFolder(path, newName);
+    return (await Desk.renameFolder(path, newName)) as unknown as string;
   },
 
   async openSystem(kind: "pc" | "explorer" | "recycle"): Promise<void> {

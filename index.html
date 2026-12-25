@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DeskMagnet</title>
 </head>
-<body>
+<body class="launch-active launch-cold">
   <!-- 共享 SVG 欧美立体冰箱贴模切滤镜（纯白厚边 + 3D 软胶底边厚度 + 柔和实体投影） -->
   <svg width="0" height="0" class="svg-defs" aria-hidden="true">
     <defs>
@@ -74,11 +74,61 @@
         </div>
         <div id="settingsStage" class="settings-stage" hidden></div>
       </main>
+
+      <!-- 启动毛玻璃遮罩：冷启动载入层 + 首次揭示动效（由 main.ts 的 launch 状态机驱动） -->
+      <div id="launchVeil" class="launch-veil" aria-hidden="true">
+        <div class="launch-veil-glow"></div>
+        <div class="launch-veil-grain"></div>
+        <div class="launch-ring"></div>
+        <div class="launch-brand">
+          <div class="launch-badge">
+            <div class="launch-mark">
+              <svg viewBox="0 0 24 24" width="25" height="25" fill="none" aria-hidden="true">
+                <path d="M6 19V11a6 6 0 0 1 12 0v8" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round" />
+                <rect x="4.1" y="17.2" width="3.8" height="4.6" rx="1.3" fill="#FFFFFF" />
+                <rect x="16.1" y="17.2" width="3.8" height="4.6" rx="1.3" fill="#FFFFFF" />
+              </svg>
+            </div>
+            <div class="launch-copy">
+              <b>DeskMagnet</b>
+              <span data-launch-tagline>轻触即达 · EVERYTHING ON YOUR DESK</span>
+            </div>
+          </div>
+          <div class="launch-progress"><span></span></div>
+        </div>
+        <div class="launch-sheen"></div>
+      </div>
     </section>
   </div>
 
   <!-- 收起态右侧悬浮提示气泡 -->
   <div id="railTooltip" class="rail-tooltip" role="tooltip"></div>
+
+  <!-- 重命名真实文件夹 · 锚定浮卡（与新建标签浮卡同一套视觉语言） -->
+  <div id="renameOverlay" class="rename-overlay" hidden>
+    <div id="renameDialog" class="rename-card" role="dialog" aria-modal="false" aria-labelledby="renameTitle">
+      <div class="rename-head">
+        <div class="rename-kicker" id="renameTitle">
+          <span class="rename-kicker-dot" aria-hidden="true"></span>
+          <span id="renameKickerText">重命名文件夹</span>
+        </div>
+        <button class="rename-esc" id="renameClose" type="button" aria-label="取消">Esc</button>
+      </div>
+      <div class="rename-row" id="renameRow">
+        <span class="rename-sticker" id="renameIcon" aria-hidden="true"></span>
+        <div class="rename-input-wrap" id="renameInputWrap">
+          <input id="renameInput" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="输入新的文件夹名称" aria-label="新文件夹名称" />
+        </div>
+        <button class="rename-submit" id="renameConfirm" type="button">重命名</button>
+      </div>
+      <div class="rename-path" id="renamePath">
+        <span class="rename-path-dir" id="renameOldPath"></span>
+        <span class="rename-path-arrow" aria-hidden="true">→</span>
+        <span class="rename-path-name" id="renameNewName"></span>
+      </div>
+      <div class="rename-status" id="renameError" role="status" aria-live="polite"></div>
+    </div>
+  </div>
 
   <!-- 底部极简反馈 Toast -->
   <div id="toastPill" class="toast-pill" aria-live="polite"></div>

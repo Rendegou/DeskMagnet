@@ -34,26 +34,47 @@ const (
 	IconStyleNative IconStyle = "native"
 )
 
+// DesktopTag represents a user-customizable desktop group pill in the top tag bar.
+type DesktopTag struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	ColorKey string `json:"colorKey"`
+	Color    string `json:"color"`
+	Dark     string `json:"dark"`
+	Builtin  bool   `json:"builtin,omitempty"`
+}
+
+// DefaultDesktopTags returns DeskMagnet's 4 built-in desktop group tags.
+func DefaultDesktopTags() []DesktopTag {
+	return []DesktopTag{
+		{ID: "dev", Name: "开发", ColorKey: "blue", Color: "#3B82F6", Dark: "#2563EB", Builtin: true},
+		{ID: "ai", Name: "AI", ColorKey: "violet", Color: "#8B5CF6", Dark: "#7C3AED", Builtin: true},
+		{ID: "daily", Name: "日常", ColorKey: "emerald", Color: "#10B981", Dark: "#059669", Builtin: true},
+		{ID: "game", Name: "游戏", ColorKey: "amber", Color: "#F59E0B", Dark: "#D97706", Builtin: true},
+	}
+}
+
 // Settings stores all user-configurable DeskMagnet preferences.
 // Everything is persisted under %AppData%\DeskMagnet\settings.json so the user's
 // real Windows Desktop directory is never modified.
 type Settings struct {
-	Language             string      `json:"language"`
-	AutoCheck            bool        `json:"autoCheck"`
-	Hotkey               string      `json:"hotkey"`
-	HotkeyScope          HotkeyScope `json:"hotkeyScope"`
-	DisableInGames       bool        `json:"disableInGames"`
-	AutoStart            bool        `json:"autoStart"`
-	Theme                ThemeMode   `json:"theme"`
-	IconStyle            IconStyle   `json:"iconStyle"`
-	HideDesktopIcons     bool        `json:"hideDesktopIcons"`
-	CloseOnLaunch        bool        `json:"closeOnLaunch"`
-	CloseOnBlur          bool        `json:"closeOnBlur"`
-	IncludePublicDesktop bool        `json:"includePublicDesktop"`
-	RailExpanded         bool        `json:"railExpanded"`
-	IdleSuspend          bool        `json:"idleSuspend"`
-	IndexedDrives        []string    `json:"indexedDrives"`
-	IndexSkipNoise       bool        `json:"indexSkipNoise"`
+	Language             string       `json:"language"`
+	AutoCheck            bool         `json:"autoCheck"`
+	Hotkey               string       `json:"hotkey"`
+	HotkeyScope          HotkeyScope  `json:"hotkeyScope"`
+	DisableInGames       bool         `json:"disableInGames"`
+	AutoStart            bool         `json:"autoStart"`
+	Theme                ThemeMode    `json:"theme"`
+	IconStyle            IconStyle    `json:"iconStyle"`
+	HideDesktopIcons     bool         `json:"hideDesktopIcons"`
+	CloseOnLaunch        bool         `json:"closeOnLaunch"`
+	CloseOnBlur          bool         `json:"closeOnBlur"`
+	IncludePublicDesktop bool         `json:"includePublicDesktop"`
+	RailExpanded         bool         `json:"railExpanded"`
+	IdleSuspend          bool         `json:"idleSuspend"`
+	IndexedDrives        []string     `json:"indexedDrives"`
+	IndexSkipNoise       bool         `json:"indexSkipNoise"`
+	DesktopTags          []DesktopTag `json:"desktopTags,omitempty"`
 }
 
 // DefaultSettings returns clean, non-invasive defaults.
@@ -74,6 +95,7 @@ func DefaultSettings() Settings {
 		IdleSuspend:          true,
 		IndexedDrives:        []string{},
 		IndexSkipNoise:       true,
+		DesktopTags:          DefaultDesktopTags(),
 	}
 }
 
@@ -212,6 +234,29 @@ func normalizeSettings(cfg Settings) Settings {
 		slices.Sort(clean)
 		cfg.IndexedDrives = clean
 	}
+	if len(cfg.DesktopTags) == 0 {
+		cfg.DesktopTags = DefaultDesktopTags()
+	} else {
+		seenTag := make(map[string]bool, len(cfg.DesktopTags))
+		cleanTags := make([]DesktopTag, 0, len(cfg.DesktopTags))
+		for _, t := range cfg.DesktopTags {
+			if t.ID == "" || t.Name == "" || seenTag[t.ID] {
+				continue
+			}
+			seenTag[t.ID] = true
+			if t.Color == "" {
+				t.Color = "#3B82F6"
+			}
+			if t.Dark == "" {
+				t.Dark = t.Color
+			}
+			cleanTags = append(cleanTags, t)
+		}
+		if len(cleanTags) == 0 {
+			cleanTags = DefaultDesktopTags()
+		}
+		cfg.DesktopTags = cleanTags
+	}
 	return cfg
 }
 
@@ -220,6 +265,7 @@ func (s *Store) Settings() Settings {
 	s.mu.RLock()
 	cfg := s.settings
 	cfg.IndexedDrives = slices.Clone(cfg.IndexedDrives)
+	cfg.DesktopTags = slices.Clone(cfg.DesktopTags)
 	s.mu.RUnlock()
 	return cfg
 }
@@ -425,6 +471,68 @@ func (s *Store) OrganizeItem(id, category string, pin bool) error {
 	if _, ok := s.meta.FirstSeen[id]; ok {
 		s.meta.FirstSeen[id] = 0
 	}
+	return writeAtomicJSON(s.metaPath, s.meta)
+}
+
+// RenameIDs migrates all metadata keys after a filesystem rename so pins,
+// custom stickers/colors, categories, frecency and first-seen state follow the
+// item to its new path-derived stable ID.
+func (s *Store) RenameIDs(mapping map[string]string) error {
+	if len(mapping) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	seenPinned := make(map[string]bool, len(s.meta.PinnedIDs))
+	pinned := make([]string, 0, len(s.meta.PinnedIDs))
+	for _, id := range s.meta.PinnedIDs {
+		if next, ok := mapping[id]; ok {
+			id = next
+		}
+		if !seenPinned[id] {
+			seenPinned[id] = true
+			pinned = append(pinned, id)
+		}
+	}
+	s.meta.PinnedIDs = pinned
+
+	remapStrings := func(in map[string]string) map[string]string {
+		out := make(map[string]string, len(in))
+		for k, v := range in {
+			if next, ok := mapping[k]; ok {
+				k = next
+			}
+			out[k] = v
+		}
+		return out
+	}
+	remapInts := func(in map[string]int) map[string]int {
+		out := make(map[string]int, len(in))
+		for k, v := range in {
+			if next, ok := mapping[k]; ok {
+				k = next
+			}
+			out[k] = v
+		}
+		return out
+	}
+	remapInt64s := func(in map[string]int64) map[string]int64 {
+		out := make(map[string]int64, len(in))
+		for k, v := range in {
+			if next, ok := mapping[k]; ok {
+				k = next
+			}
+			out[k] = v
+		}
+		return out
+	}
+	s.meta.CategoryOverrides = remapStrings(s.meta.CategoryOverrides)
+	s.meta.FolderColors = remapStrings(s.meta.FolderColors)
+	s.meta.FolderBadges = remapStrings(s.meta.FolderBadges)
+	s.meta.LaunchCounts = remapInts(s.meta.LaunchCounts)
+	s.meta.LastLaunched = remapInt64s(s.meta.LastLaunched)
+	s.meta.FirstSeen = remapInt64s(s.meta.FirstSeen)
 	return writeAtomicJSON(s.metaPath, s.meta)
 }
 

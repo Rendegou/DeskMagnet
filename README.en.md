@@ -16,7 +16,7 @@
 </p>
 
 <p>
-  Toggle with <kbd>Alt</kbd> + <kbd>Space</kbd> · Bilingual alias & syllable-aligned search · Opt-in zero-GC <code>mmap</code> drive index · ~0.6 MB idle standby RAM · 256×256 3D die-cut stickers
+  Pure-Go Direct3D 11 GPU-native UI · Zero WebView2 · Toggle with <kbd>Alt</kbd> + <kbd>Space</kbd> · Bilingual alias & syllable-aligned search · Opt-in zero-GC <code>mmap</code> drive index · 256×256 3D die-cut stickers
 </p>
 
 <p>
@@ -83,19 +83,20 @@
 
 | Feature | Details |
 | :--- | :--- |
+| **Pure-Go Direct3D 11 GPU UI** | Single-process native GPU rendering with zero WebView2 runtime, in-memory DirectWrite WOFF2 font unpacking (Inter + Noto Sans SC), magnetic tag drag reordering, FLIP tile glides, page slide transitions, and Kubai hover micro-animations. |
 | **Non-Destructive Indexing** | Read-only index of your Desktop, optional Public Desktop, and direct children of top-level folders. Pins, categories, and custom stickers live in `%AppData%\DeskMagnet\`. |
 | **Smart Bilingual Search** | Search by English name, Chinese characters, full pinyin, initials, extensions, or multi-term queries (e.g. `wx`, `java pdf`), backed by Steam AppID aliases and `.lnk` descriptions. |
-| **Game-Aware Hotkeys** | One customizable shortcut toggles open/close in Desktop-only or Global mode. Global mode automatically passes keys through during fullscreen or active game windows. |
+| **Game-Aware Hotkeys** | One customizable shortcut toggles open/close in Desktop-only or Global mode. Global mode uses Win32 `RegisterHotKey` + foreground hooks so it works over elevated windows like Task Manager while automatically passing keys through to fullscreen games. |
 | **256×256 HiDPI Stickers** | Pre-bakes 256×256 white-bordered 3D magnet stickers (auto-stripping hollow Explorer boxes around legacy small icons), or switch to crisp Native icons anytime. |
-| **Zero-Scrollbar Workspace** | 5×4 paged grid with wheel, keyboard, and capsule navigation, a compact two-row inbox for newly added desktop items, and right-click system tools for This PC, Explorer, and Recycle Bin. |
-| **Opt-In `mmap` Drive Index & Extreme Low RAM** | Off by default for zero overhead and zero admin/UAC required. Enable `C:` / `D:` per drive under **Preferences → Drives** for a disk-backed `mmap` index with live subtree watching. Once ready, indexed matches are blended into **All** results instead of occupying a separate tab; when indexing is off or still building, only desktop items appear. Hiding suspends the page and trims the entire process tree, and 45-second idle WebView sleep drops standby RAM to **~0.6 MB**. |
-| **Bilingual & In-App Updates** | Instant **简体中文 / English** switching across the UI and tray menu, plus SHA-256 verified background updates straight from GitHub Releases. |
+| **Zero-Scrollbar Workspace** | 5×4 paged grid with wheel, keyboard, and capsule navigation, a compact two-row inbox for newly added desktop items, and right-click system tools for This PC, Explorer, and Recycle Bin with layered 3D hover motion. |
+| **Opt-In `mmap` Drive Index** | Off by default for zero overhead and zero admin/UAC required. Enable `C:` / `D:` per drive under **Preferences → Drives** for a disk-backed `mmap` index with live subtree watching. Once ready, indexed matches blend directly into desktop search results, and hiding trims working set memory automatically. |
+| **Bilingual & In-App Updates** | Instant **简体中文 / English** switching across the UI and tray menu, plus SHA-256 verified background updates straight from GitHub Releases (including seamless 1-click upgrade from v1.1.4). |
 
 <br>
 
 ## Get Started
 
-1. Download `deskmagnet-setup-<version>-amd64.exe` from [Releases](https://github.com/Rendegou/DeskMagnet/releases/latest), or extract `DeskMagnet-<version>-windows-amd64.zip` and run `DeskMagnet.exe` (**Windows 10 / 11 x64** with WebView2 Runtime).
+1. Download `deskmagnet-setup-<version>-amd64.exe` from [Releases](https://github.com/Rendegou/DeskMagnet/releases/latest), or extract `DeskMagnet-<version>-windows-amd64.zip` and run `DeskMagnet.exe` (**Windows 10 / 11 x64**, zero WebView2 required).
 2. Click an empty area on the desktop and press **Alt + Space** (desktop-only by default; switch to Global mode or customize the shortcut under **Preferences → General**).
 3. Start typing or press **/** to search immediately. Right-click any tile, folder, or bottom-left system entry for quick actions.
 
@@ -143,25 +144,19 @@
 
 <br>
 
-Requires PowerShell 7 (`pwsh`), the Go version in [go.mod](go.mod), Node.js 22, and pnpm 10.6.5. Pure Go with no CGO required for regular builds.
+Requires PowerShell 7 (`pwsh`) and the Go version in [go.mod](go.mod). Pure-Go Direct3D 11 GPU-native build with zero Node.js or CGO required.
 
 ```powershell
-pnpm install --frozen-lockfile
 go mod download
-go test -count=1 ./...
-pnpm run dev
-```
-
-Stop the dev process before building and packaging:
-
-```powershell
-pnpm run build
+go test -tags mygo_nowebview -count=1 ./...
+$env:GOFLAGS = '-tags=mygo_nowebview'
+go tool mygo build
 ./scripts/package-windows.ps1
 ```
 
-- `pnpm run build` runs `mygo` to verify/generate [src/mygo.ts](src/mygo.ts), type-check and bundle the Vite frontend, and output `DeskMagnet.exe` plus the NSIS installer in `build/windows-amd64/`.
+- `go tool mygo build` (with `-tags=mygo_nowebview`) builds the pure-Go GPU-native `build/windows-amd64/DeskMagnet.exe` and NSIS installer.
 - `./scripts/package-windows.ps1` generates the portable ZIP, installer EXE, and `SHA256SUMS.txt` in `artifacts/`.
-- [GitHub Actions](.github/workflows/windows.yml) runs `go test -race`, package tests, generated-binding verification, and full Windows packaging on pushes to `main`, PRs, and `v*` tags.
+- [GitHub Actions](.github/workflows/windows.yml) runs `go test -race`, package tests, and full Windows packaging on pushes to `gpu-native` / `main`, PRs, and `v*` tags.
 
 </details>
 

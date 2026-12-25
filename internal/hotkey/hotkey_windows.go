@@ -24,7 +24,12 @@ var (
 	procSetWindowsHookExW   = user32.NewProc("SetWindowsHookExW")
 	procUnhookWindowsHookEx = user32.NewProc("UnhookWindowsHookEx")
 	procCallNextHookEx      = user32.NewProc("CallNextHookEx")
+	procRegisterHotKey      = user32.NewProc("RegisterHotKey")
+	procUnregisterHotKey    = user32.NewProc("UnregisterHotKey")
+	procSetWinEventHook     = user32.NewProc("SetWinEventHook")
+	procUnhookWinEvent      = user32.NewProc("UnhookWinEvent")
 	procGetMessageW         = user32.NewProc("GetMessageW")
+	procDispatchMessageW    = user32.NewProc("DispatchMessageW")
 	procPostThreadMessageW  = user32.NewProc("PostThreadMessageW")
 	procGetAsyncKeyState    = user32.NewProc("GetAsyncKeyState")
 	procGetCurrentThreadID  = kernel32.NewProc("GetCurrentThreadId")
@@ -37,6 +42,21 @@ const (
 	wmSysKeyDown = 0x0104
 	wmSysKeyUp   = 0x0105
 	wmQuit       = 0x0012
+	wmHotKey     = 0x0312
+	wmSyncHotkey = 0x8001 // WM_APP + 1
+
+	// Win32 RegisterHotKey modifier flags
+	winModAlt      uint32 = 0x0001
+	winModControl  uint32 = 0x0002
+	winModShift    uint32 = 0x0004
+	winModWin      uint32 = 0x0008
+	winModNoRepeat uint32 = 0x4000
+
+	eventSystemForeground  = 0x0003
+	winEventOutOfContext   = 0x0000
+	winEventSkipOwnProcess = 0x0002
+
+	hotkeyID = 1
 )
 
 type kbdLLHookStruct struct {
@@ -70,10 +90,10 @@ type Binding struct {
 	VK        uint32
 }
 
-// Manager runs a low-overhead Win32 WH_KEYBOARD_LL hook supporting BOTH:
-//   - ScopeDesktopOnly: triggers ONLY when Desktop is foreground (or DeskMagnet panel is visible),
-//     passing the keystroke completely untouched to other applications!
-//   - ScopeGlobal: triggers from any application on Windows.
+// Manager combines Win32 RegisterHotKey + EVENT_SYSTEM_FOREGROUND (for Global scope,
+// bypassing UIPI so elevated windows like Task Manager respond reliably while still
+// releasing raw keys to games) with WH_KEYBOARD_LL (for Desktop-only scope and automatic
+// fallback if another app already registered the same system hotkey).
 type Manager struct {
 	mu             sync.RWMutex
 	binding        Binding
@@ -81,18 +101,24 @@ type Manager struct {
 	disableInGames bool
 	suspended      atomic.Bool
 	keyHeld        atomic.Bool
+	regActive      atomic.Bool // true while RegisterHotKey currently owns the shortcut
 	isVisibleFn    func() bool
 	onToggleFn     func()
 
+	// Accessed exclusively on the hotkey OS thread:
+	regVK   uint32
+	regMods uint32
+
 	threadID atomic.Uint32
 	hook     uintptr
+	winEvent uintptr
 	stopped  chan struct{}
 }
 
-// global active instance (WH_KEYBOARD_LL callbacks have no user-data parameter).
+// global active instance (WH_KEYBOARD_LL and WinEventHook callbacks have no user-data parameter).
 var activeManager atomic.Pointer[Manager]
 
-// Start creates and installs the Windows low-level keyboard hook on a dedicated thread.
+// Start creates and installs the Windows hotkey engine on a dedicated OS thread.
 func Start(accel string, scope config.HotkeyScope, disableInGames bool, isVisible func() bool, onToggle func()) (*Manager, error) {
 	b, err := Parse(accel)
 	if err != nil {
@@ -117,7 +143,7 @@ func Start(accel string, scope config.HotkeyScope, disableInGames bool, isVisibl
 	return m, nil
 }
 
-// Update rebinds the shortcut, scope, and game-suppression flag atomically without restarting the hook.
+// Update rebinds the shortcut, scope, and game-suppression flag atomically without restarting the thread.
 func (m *Manager) Update(accel string, scope config.HotkeyScope, disableInGames bool) error {
 	b, err := Parse(accel)
 	if err != nil {
@@ -129,6 +155,7 @@ func (m *Manager) Update(accel string, scope config.HotkeyScope, disableInGames 
 	m.disableInGames = disableInGames
 	m.mu.Unlock()
 	m.keyHeld.Store(false)
+	m.Sync()
 	return nil
 }
 
@@ -136,9 +163,17 @@ func (m *Manager) Update(accel string, scope config.HotkeyScope, disableInGames 
 func (m *Manager) SetSuspended(v bool) {
 	m.suspended.Store(v)
 	m.keyHeld.Store(false)
+	m.Sync()
 }
 
-// Stop uninstalls the hook and exits the message pump cleanly.
+// Sync requests the hotkey thread to re-evaluate whether RegisterHotKey should be active.
+func (m *Manager) Sync() {
+	if tid := m.threadID.Load(); tid != 0 {
+		procPostThreadMessageW.Call(uintptr(tid), wmSyncHotkey, 0, 0)
+	}
+}
+
+// Stop uninstalls hooks, unregisters any active system hotkey, and exits cleanly.
 func (m *Manager) Stop() {
 	if tid := m.threadID.Load(); tid != 0 {
 		procPostThreadMessageW.Call(uintptr(tid), wmQuit, 0, 0)
@@ -162,6 +197,22 @@ func (m *Manager) runLoop(ready chan<- error) {
 		return
 	}
 	m.hook = hHook
+
+	// Listen for foreground window changes at 0% idle CPU so Global+DisableInGames
+	// can dynamically register/unregister the UIPI-immune system hotkey.
+	evCB := syscall.NewCallback(winEventForegroundProc)
+	hEvent, _, _ := procSetWinEventHook.Call(
+		eventSystemForeground,
+		eventSystemForeground,
+		0,
+		evCB,
+		0,
+		0,
+		winEventOutOfContext|winEventSkipOwnProcess,
+	)
+	m.winEvent = hEvent
+
+	m.syncRegisterHotKey()
 	ready <- nil
 
 	var msg msgStruct
@@ -170,10 +221,134 @@ func (m *Manager) runLoop(ready chan<- error) {
 		if int32(ret) <= 0 {
 			break
 		}
+		switch msg.message {
+		case wmSyncHotkey:
+			m.syncRegisterHotKey()
+		case wmHotKey:
+			if msg.wParam == hotkeyID {
+				m.handleSystemHotKey()
+			}
+		default:
+			procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
+		}
 	}
 
+	m.unregisterHotKey()
+	if m.winEvent != 0 {
+		procUnhookWinEvent.Call(m.winEvent)
+		m.winEvent = 0
+	}
 	procUnhookWindowsHookEx.Call(hHook)
 	m.hook = 0
+}
+
+func (m *Manager) handleSystemHotKey() {
+	if m.suspended.Load() {
+		return
+	}
+	m.mu.RLock()
+	scope := m.scope
+	disableInGames := m.disableInGames
+	m.mu.RUnlock()
+
+	panelOpen := m.isVisibleFn != nil && m.isVisibleFn()
+	if scope != config.ScopeGlobal {
+		m.unregisterHotKey()
+		return
+	}
+	if !panelOpen && disableInGames && desktop.IsGameOrFullscreenForeground() {
+		// Foreground switched to a game right before EVENT_SYSTEM_FOREGROUND arrived;
+		// release the system hotkey immediately and skip triggering.
+		m.unregisterHotKey()
+		return
+	}
+	if m.onToggleFn != nil {
+		go m.onToggleFn()
+	}
+}
+
+func (m *Manager) syncRegisterHotKey() {
+	if m.suspended.Load() {
+		m.unregisterHotKey()
+		return
+	}
+	m.mu.RLock()
+	b := m.binding
+	scope := m.scope
+	disableInGames := m.disableInGames
+	m.mu.RUnlock()
+
+	// Desktop-only scope MUST pass keystrokes untouched to non-desktop windows,
+	// so it uses WH_KEYBOARD_LL exclusively.
+	if scope != config.ScopeGlobal {
+		m.unregisterHotKey()
+		return
+	}
+
+	// In Global + DisableInGames mode, release the system hotkey while a game is foreground
+	// so games receive raw untouched keystrokes; keep it active on all non-game windows
+	// (including elevated Task Manager, Admin terminals, Antigravity, Chrome, etc.).
+	panelOpen := m.isVisibleFn != nil && m.isVisibleFn()
+	if !panelOpen && disableInGames && desktop.IsGameOrFullscreenForeground() {
+		m.unregisterHotKey()
+		return
+	}
+
+	winMods := toWin32Modifiers(b.Modifiers) | winModNoRepeat
+	if m.regActive.Load() && m.regVK == b.VK && m.regMods == winMods {
+		return
+	}
+	m.unregisterHotKey()
+
+	ok, _, _ := procRegisterHotKey.Call(0, hotkeyID, uintptr(winMods), uintptr(b.VK))
+	if ok != 0 {
+		m.regVK = b.VK
+		m.regMods = winMods
+		m.regActive.Store(true)
+	} else {
+		// Another app (e.g. PowerToys Run) already holds RegisterHotKey for this combo;
+		// seamlessly fall back to WH_KEYBOARD_LL.
+		m.regActive.Store(false)
+	}
+}
+
+func (m *Manager) unregisterHotKey() {
+	if m.regActive.Swap(false) {
+		procUnregisterHotKey.Call(0, hotkeyID)
+		m.regVK = 0
+		m.regMods = 0
+	}
+}
+
+func winEventForegroundProc(_, _, _, _, _, _, _ uintptr) uintptr {
+	m := activeManager.Load()
+	if m == nil {
+		return 0
+	}
+	m.mu.RLock()
+	scope := m.scope
+	m.mu.RUnlock()
+	if scope == config.ScopeGlobal {
+		m.syncRegisterHotKey()
+	}
+	return 0
+}
+
+func toWin32Modifiers(mods uint32) uint32 {
+	var out uint32
+	if mods&modAlt != 0 {
+		out |= winModAlt
+	}
+	if mods&modCtrl != 0 {
+		out |= winModControl
+	}
+	if mods&modShift != 0 {
+		out |= winModShift
+	}
+	if mods&modWin != 0 {
+		out |= winModWin
+	}
+	return out
 }
 
 // ptrFromUintptr converts the hook's opaque lParam into a Go pointer without a
@@ -190,6 +365,12 @@ func llKeyboardProc(nCode int, wParam uintptr, lParam uintptr) uintptr {
 
 	kb := (*kbdLLHookStruct)(ptrFromUintptr(lParam))
 	if m.suspended.Load() {
+		return callNext(m.hook, nCode, wParam, lParam)
+	}
+
+	// When RegisterHotKey actively owns the shortcut in Global mode, let the key
+	// pass through to win32k so WM_HOTKEY handles it once without double-triggering.
+	if m.regActive.Load() {
 		return callNext(m.hook, nCode, wParam, lParam)
 	}
 
@@ -222,7 +403,7 @@ func llKeyboardProc(nCode int, wParam uintptr, lParam uintptr) uintptr {
 	shouldTrigger := false
 	switch scope {
 	case config.ScopeGlobal:
-		// Allow closing if DeskMagnet is already open; when hidden, suppress hotkey in games/fullscreen if enabled.
+		// Fallback path when RegisterHotKey was already claimed by another app.
 		if panelOpen || !disableInGames || !desktop.IsGameOrFullscreenForeground() {
 			shouldTrigger = true
 		}

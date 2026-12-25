@@ -16,7 +16,7 @@
 </p>
 
 <p>
-  按 <kbd>Alt</kbd> + <kbd>Space</kbd> 瞬时呼出与收起 · 双语别名与音节对齐检索 · 按盘符零 GC <code>mmap</code> 全盘索引 · 休眠仅 ~0.6 MB 极低待机内存 · 256×256 3D 模切贴纸
+  纯 Go Direct3D 11 原生 GPU 渲染 · 零 WebView2 进程 · 按 <kbd>Alt</kbd> + <kbd>Space</kbd> 瞬时呼出与收起 · 双语别名与音节对齐检索 · 按盘符零 GC <code>mmap</code> 全盘索引 · 256×256 3D 模切贴纸
 </p>
 
 <p>
@@ -83,19 +83,20 @@
 
 | 能力 | 说明 |
 | :--- | :--- |
+| **纯 Go Direct3D 11 GPU 原生界面** | 彻底移除 WebView2 与浏览内核进程，单进程原生 GPU 渲染 + DirectWrite 内存解包内嵌 Inter / Noto Sans SC 字体，支持标签磁吸拖拽排序、FLIP 磁贴滑移与翻页动效以及 Kubai 图标悬停微动画。 |
 | **零侵入桌面接管** | 仅只读索引桌面、可选公共桌面与一级文件夹子项；置顶、分类与贴纸样式独立保存在 `%AppData%\DeskMagnet\`，原文件零改动。 |
 | **双语智能搜索** | 支持中文、全拼、首字母、英文缩写、扩展名与多词组合（如 `wx`、`java pdf`），内置 Steam AppID 与常见应用别名库并索引 `.lnk` 描述。 |
-| **游戏与全屏防误触** | 同一快捷键循环呼出/收起，支持「仅桌面」与「全局界面」；全局模式下自动识别全屏与游戏前台并将按键原样放行给游戏。 |
+| **游戏与全屏防误触** | 同一快捷键循环呼出/收起，支持「仅桌面」与「全局界面」；全局模式采用 Win32 `RegisterHotKey` + 前台事件钩子，跨提权窗口（如任务管理器）稳定触发，同时自动识别全屏与游戏前台并将按键原样放行给游戏。 |
 | **256×256 高清贴纸** | 后台预烘焙 256×256 白色模切轮廓与 3D 软胶厚边，自动去除旧版 Windows 小图标灰框；可随时切换「冰箱贴模切 / 原生直出」。 |
-| **零滚动条空间舞台** | 固定 5×4 空间分页搭配滚轮、方向键与分页胶囊；新装桌面项汇总至两行自适应待整理条，左下角系统三件套支持完整右键菜单。 |
-| **按盘符低内存全盘索引 & 极限省内存** | 在「偏好设置 → 磁盘索引」按需勾选 `C:` / `D:` 建立零 GC 磁盘 `mmap` 索引并实时监听变更（默认全关零占用、免管理员权限）。索引就绪后，搜索会自动把桌面项目与已索引磁盘内容合并到「综合」结果里，不额外占用一个分类；未开启或尚未就绪时只展示桌面内容。收起自动挂起页面并裁剪全进程树工作集，配合「闲置自动休眠」45 秒卸载界面进程，待机仅约 **0.6 MB**。 |
-| **中英双语 & 应用内更新** | 界面与托盘支持简体中文 / English 即时切换；内置 GitHub Release 自动检查、后台下载与 SHA-256 完整性校验更新。 |
+| **零滚动条空间舞台** | 固定 5×4 空间分页搭配滚轮、方向键与分页胶囊；新装桌面项汇总至两行自适应待整理条，左下角系统三件套支持完整右键菜单与 3D 分层悬停动效。 |
+| **按盘符低内存全盘索引** | 在「偏好设置 → 磁盘索引」按需勾选 `C:` / `D:` 建立零 GC 磁盘 `mmap` 索引并实时监听变更（默认全关零占用、免管理员权限）。索引就绪后，搜索会自动把桌面项目与已索引磁盘内容合并到结果里；收起时自动裁剪工作集。 |
+| **中英双语 & 应用内更新** | 界面与托盘支持简体中文 / English 即时切换；内置 GitHub Release 自动检查、后台下载与 SHA-256 完整性校验更新（旧版 v1.1.4 可直接应用内无缝升级至纯 Go GPU 原生版）。 |
 
 <br>
 
 ## 快速开始
 
-1. 前往 [Releases](https://github.com/Rendegou/DeskMagnet/releases/latest) 下载安装包 `deskmagnet-setup-<版本>-amd64.exe`，或完整解压免安装压缩包 `DeskMagnet-<版本>-windows-amd64.zip` 后运行 `DeskMagnet.exe`（需 **Windows 10 / 11 x64**，内置 WebView2 运行时）。
+1. 前往 [Releases](https://github.com/Rendegou/DeskMagnet/releases/latest) 下载安装包 `deskmagnet-setup-<版本>-amd64.exe`，或完整解压免安装压缩包 `DeskMagnet-<版本>-windows-amd64.zip` 后运行 `DeskMagnet.exe`（需 **Windows 10 / 11 x64**，无需 WebView2 运行时）。
 2. 启动后单击桌面空白处按下 **Alt + Space** 呼出顶浮岛（默认仅在桌面前台触发，可在 **偏好设置 → 常规与快捷键** 改为全局模式并自定义快捷键）。
 3. 直接打字或按 **/** 搜索，右键任意磁贴、文件夹或左下角「此电脑 / 资源管理器 / 回收站」展开快捷菜单。
 
@@ -143,25 +144,19 @@
 
 <br>
 
-环境要求：PowerShell 7（`pwsh`）、Go（版本见 [go.mod](go.mod)）、Node.js 22 与 pnpm 10.6.5，纯 Go 实现无需 CGO。
+环境要求：PowerShell 7（`pwsh`）与 Go（版本见 [go.mod](go.mod)），纯 Go Direct3D 11 原生渲染，常规构建无需 Node.js 与 CGO。
 
 ```powershell
-pnpm install --frozen-lockfile
 go mod download
-go test -count=1 ./...
-pnpm run dev
-```
-
-退出开发进程后执行生产构建与发布打包：
-
-```powershell
-pnpm run build
+go test -tags mygo_nowebview -count=1 ./...
+$env:GOFLAGS = '-tags=mygo_nowebview'
+go tool mygo build
 ./scripts/package-windows.ps1
 ```
 
-- `pnpm run build` 通过 `mygo` 校验并生成 [src/mygo.ts](src/mygo.ts) 绑定、执行 TypeScript 类型检查与 Vite 前端构建，并在 `build/windows-amd64/` 输出 `DeskMagnet.exe` 与 NSIS 安装包。
+- `go tool mygo build`（带 `-tags=mygo_nowebview`）编译纯 Go GPU 原生可执行文件 `build/windows-amd64/DeskMagnet.exe` 与 NSIS 安装包。
 - `./scripts/package-windows.ps1` 在 `artifacts/` 生成便携压缩包、安装包与 `SHA256SUMS.txt`。
-- [GitHub Actions](.github/workflows/windows.yml) 在推送到 `main`、提交 PR 或推送 `v*` 标签时自动执行 `go test -race`、全量单元测试、绑定校验与完整打包。
+- [GitHub Actions](.github/workflows/windows.yml) 在推送到 `gpu-native` / `main`、提交 PR 或推送 `v*` 标签时自动执行 `go test -race`、全量单元测试与完整 Windows 打包。
 
 </details>
 

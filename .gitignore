@@ -17,3 +17,7 @@ build/linux-*/
 .vscode/
 Thumbs.db
 Desktop.ini
+.workbuddy/
+*.miora
+docs/*-demo.html
+docs/*-demos.html

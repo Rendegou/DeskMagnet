@@ -23,12 +23,19 @@ var (
 	procGetClassNameW              = user32.NewProc("GetClassNameW")
 	procGetWindowThreadProcessId   = user32.NewProc("GetWindowThreadProcessId")
 	procGetWindowRect              = user32.NewProc("GetWindowRect")
+	procGetWindowLongPtrW          = user32.NewProc("GetWindowLongPtrW")
 	procMonitorFromWindow          = user32.NewProc("MonitorFromWindow")
 	procGetMonitorInfoW            = user32.NewProc("GetMonitorInfoW")
 	procFindWindowW                = user32.NewProc("FindWindowW")
 	procFindWindowExW              = user32.NewProc("FindWindowExW")
+	procEnumWindows                = user32.NewProc("EnumWindows")
+	procGetWindowTextW             = user32.NewProc("GetWindowTextW")
 	procIsWindowVisible            = user32.NewProc("IsWindowVisible")
+	procSetForegroundWindow        = user32.NewProc("SetForegroundWindow")
+	procBringWindowToTop           = user32.NewProc("BringWindowToTop")
+	procAttachThreadInput          = user32.NewProc("AttachThreadInput")
 	procSendMessageW               = user32.NewProc("SendMessageW")
+	procGetCurrentThreadID         = kernel32.NewProc("GetCurrentThreadId")
 	procShellExecuteW              = shell32.NewProc("ShellExecuteW")
 	procSHChangeNotify             = shell32.NewProc("SHChangeNotify")
 	procSHQueryRecycleBinW         = shell32.NewProc("SHQueryRecycleBinW")
@@ -244,6 +251,10 @@ const (
 	qunsBusy                = 2
 	qunsRunningD3DFullscreen = 3
 	monitorDefaultToNearest = 2
+
+	gwlStyle     = ^uintptr(15) // -16 (GWL_STYLE)
+	wsCaption    = 0x00C00000
+	wsThickFrame = 0x00040000
 )
 
 // IsGameOrFullscreenForeground reports whether the current foreground window belongs to a
@@ -258,8 +269,7 @@ func IsGameOrFullscreenForeground() bool {
 	var clsBuf [128]uint16
 	if n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&clsBuf[0])), uintptr(len(clsBuf))); n > 0 {
 		cls := windows.UTF16ToString(clsBuf[:n])
-		switch cls {
-		case "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd":
+		if isNonGameWindowClass(cls) {
 			return false
 		}
 	}
@@ -270,16 +280,10 @@ func IsGameOrFullscreenForeground() bool {
 		return false
 	}
 
-	// 1. Direct3D exclusive fullscreen is unambiguously a game or 3D fullscreen app.
-	var quns uint32
-	hr, _, _ := procSHQueryUserNotificationSt.Call(uintptr(unsafe.Pointer(&quns)))
-	if int32(hr) >= 0 && quns == qunsRunningD3DFullscreen {
-		return true
-	}
-
-	// 2. Inspect foreground process executable path for known game directories / binaries
-	// (covers windowed & borderless games such as Steam, Epic, Riot, Ubisoft, EA, WeGame, emulators).
-	exePath, accessDenied := queryProcessImagePath(pid)
+	// 1. Inspect foreground process executable path FIRST so a background/other-monitor
+	// D3D game never causes non-game apps (Antigravity, Chrome, Task Manager, etc.)
+	// to be misclassified by the system-wide SHQueryUserNotificationState.
+	exePath, _ := queryProcessImagePath(pid)
 	if exePath != "" {
 		if isKnownGameExecutable(exePath) {
 			return true
@@ -289,14 +293,81 @@ func IsGameOrFullscreenForeground() bool {
 		}
 	}
 
-	// 3. Borderless fullscreen covering the full monitor (or protected anti-cheat process in fullscreen).
-	if isWindowFullscreenOnMonitor(hwnd) {
-		return true
+	// 2. Only treat an unknown/protected foreground window as a game if THIS foreground
+	// window itself covers the full monitor (never because a different window is busy).
+	if !isWindowFullscreenOnMonitor(hwnd) {
+		return false
 	}
-	if accessDenied && int32(hr) >= 0 && quns == qunsBusy {
+
+	// Standard desktop/elevated windows with title bar + resizable border (e.g. maximized
+	// Task Manager or IDE with auto-hide taskbar) are never fullscreen games.
+	style, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlStyle)
+	if (style&wsCaption) == wsCaption && (style&wsThickFrame) == wsThickFrame {
+		return false
+	}
+
+	// Borderless/popup fullscreen covering the full monitor (or D3D exclusive fullscreen).
+	return true
+}
+
+func isNonGameWindowClass(cls string) bool {
+	switch cls {
+	case "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+		"TaskManagerWindow", "CabinetWClass", "ApplicationFrameWindow",
+		"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS",
+		"RegEdit_RegEdit", "MMCMainFrame":
 		return true
 	}
 	return false
+}
+
+// ForceForegroundOwnWindow ensures DeskMagnet's window reliably receives keyboard focus
+// even when summoned from a WH_KEYBOARD_LL fallback while another app owns foreground lock.
+func ForceForegroundOwnWindow(title string) {
+	ownPID := uint32(os.Getpid())
+	var target uintptr
+
+	cb := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
+		vis, _, _ := procIsWindowVisible.Call(hwnd)
+		if vis == 0 {
+			return 1
+		}
+		var pid uint32
+		procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+		if pid != ownPID {
+			return 1
+		}
+		if title != "" {
+			var buf [128]uint16
+			n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+			if windows.UTF16ToString(buf[:n]) != title {
+				return 1
+			}
+		}
+		target = hwnd
+		return 0
+	})
+	procEnumWindows.Call(cb, 0)
+	if target == 0 {
+		return
+	}
+
+	fg, _, _ := procGetForegroundWindow.Call()
+	if fg == target {
+		return
+	}
+	fgThread, _, _ := procGetWindowThreadProcessId.Call(fg, 0)
+	curThread, _, _ := procGetCurrentThreadID.Call()
+	attached := false
+	if fgThread != 0 && fgThread != curThread {
+		r, _, _ := procAttachThreadInput.Call(fgThread, curThread, 1)
+		attached = r != 0
+	}
+	procBringWindowToTop.Call(target)
+	procSetForegroundWindow.Call(target)
+	if attached {
+		procAttachThreadInput.Call(fgThread, curThread, 0)
+	}
 }
 
 func queryProcessImagePath(pid uint32) (path string, accessDenied bool) {
@@ -418,14 +489,24 @@ func isKnownGameExecutable(fullPath string) bool {
 }
 
 func isNonGameDesktopApp(fullPath string) bool {
-	base := strings.ToLower(filepath.Base(fullPath))
+	p := strings.ToLower(strings.ReplaceAll(fullPath, "/", `\`))
+	// Built-in Windows system utilities (Taskmgr, MMC, PowerShell, Regedit, Settings, etc.) are never games.
+	if strings.Contains(p, `\windows\system32\`) || strings.Contains(p, `\windows\syswow64\`) ||
+		strings.Contains(p, `\windows\immersivecontrolpanel\`) {
+		return true
+	}
+	base := filepath.Base(p)
 	switch base {
 	case "explorer.exe", "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "arc.exe", "opera.exe",
-		"code.exe", "cursor.exe", "idea64.exe", "goland64.exe", "pycharm64.exe", "webstorm64.exe",
+		"code.exe", "cursor.exe", "windsurf.exe", "trae.exe", "zed.exe",
+		"idea64.exe", "goland64.exe", "pycharm64.exe", "webstorm64.exe",
 		"clion64.exe", "rider64.exe", "devenv.exe", "windowsterminal.exe", "wt.exe", "tabby.exe",
-		"wechat.exe", "weixin.exe", "feishu.exe", "lark.exe", "qq.exe", "dingtalk.exe", "telegram.exe",
+		"powershell.exe", "pwsh.exe", "cmd.exe", "conhost.exe",
+		"wechat.exe", "weixin.exe", "feishu.exe", "lark.exe", "qq.exe", "dingtalk.exe", "telegram.exe", "discord.exe",
 		"wps.exe", "winword.exe", "excel.exe", "powerpnt.exe", "onenote.exe", "notion.exe", "obsidian.exe",
-		"antigravity.exe", "deskmagnet.exe", "everything.exe", "taskmgr.exe", "applicationframehost.exe":
+		"antigravity.exe", "deskmagnet.exe", "everything.exe", "taskmgr.exe", "applicationframehost.exe",
+		"systemsettings.exe", "flclash.exe", "clash-verge.exe", "qqmusic.exe", "cloudmusic.exe",
+		"blender.exe", "photoshop.exe", "figma.exe":
 		return true
 	}
 	return false

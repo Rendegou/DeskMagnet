@@ -22,6 +22,23 @@ export interface Settings {
   indexSkipNoise: boolean;
 }
 
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  ext: string;
+  size: number;
+  modTime: number;
+}
+
+export interface DirectoryListing {
+  path: string;
+  name: string;
+  entries: DirectoryEntry[];
+  total: number;
+  truncated: boolean;
+}
+
 export interface AppIdentity {
   fileIds?: string[];
   paths?: string[];
