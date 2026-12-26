@@ -204,6 +204,9 @@ func IconEndpoint(id string, modTime int64) string {
 // Scan reads the user's real Desktop (and optionally Public Desktop) concurrently
 // without modifying any files on disk.
 func Scan(store *config.Store, includePublic bool) (Snapshot, map[string]string, error) {
+	return ScanChanges(store, includePublic, Snapshot{}, nil)
+}
+func ScanChanges(store *config.Store, includePublic bool, prev Snapshot, paths []string) (Snapshot, map[string]string, error) {
 	userDesktop, err := UserDesktopDir()
 	if err != nil {
 		return Snapshot{}, nil, err
@@ -263,7 +266,51 @@ func Scan(store *config.Store, includePublic bool) (Snapshot, map[string]string,
 	// Worker semaphore for bounded concurrent I/O
 	sem := make(chan struct{}, max(4, runtime.NumCPU()))
 
+	// Re-enumerate top-level names for deletions and public desktop shadowing.
+	// Expensive shortcut resolution and child scans run only for affected roots.
+	oldFiles := map[string]DesktopItem{}
+	oldFolders := map[string]FolderEntry{}
+	if len(paths) > 0 && prev.DesktopPath == userDesktop {
+		for _, it := range prev.Items {
+			oldFiles[it.Path] = it
+		}
+		for _, f := range prev.Folders {
+			oldFolders[f.Path] = f
+		}
+		for _, p := range paths {
+			for name := range oldFiles {
+				if strings.EqualFold(name, p) {
+					delete(oldFiles, name)
+				}
+			}
+			for name := range oldFolders {
+				if strings.EqualFold(name, p) {
+					delete(oldFolders, name)
+				}
+			}
+		}
+	}
+	var work []rawEntry
 	for _, r := range raws {
+		p := filepath.Join(r.dir, r.entry.Name())
+		if it, ok := oldFiles[p]; ok && !r.entry.IsDir() {
+			items = append(items, it)
+			allIDs = append(allIDs, it.ID)
+			idToPath[it.ID] = p
+			continue
+		}
+		if f, ok := oldFolders[p]; ok && r.entry.IsDir() {
+			folders = append(folders, f)
+			allIDs = append(allIDs, f.ID)
+			idToPath[f.ID] = p
+			for _, it := range f.Files {
+				idToPath[it.ID] = it.Path
+			}
+			continue
+		}
+		work = append(work, r)
+	}
+	for _, r := range work {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(r rawEntry) {

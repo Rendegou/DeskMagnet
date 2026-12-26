@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"errors"
+	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,6 +73,10 @@ func ValidateFolderName(raw string) (string, error) {
 // case-only rename (e.g. "foo" -> "Foo") is done through a temporary name
 // because Windows refuses a direct same-file rename on some filesystems.
 func RenameFolder(oldPath, newName string) (string, error) {
+	return renamePath(oldPath, newName, true)
+}
+func RenameItem(oldPath, newName string) (string, error) { return renamePath(oldPath, newName, false) }
+func renamePath(oldPath, newName string, folderOnly bool) (string, error) {
 	src := filepath.Clean(strings.TrimSpace(oldPath))
 	if src == "" || src == "." {
 		return "", ErrNotAFolder
@@ -80,7 +85,7 @@ func RenameFolder(oldPath, newName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !info.IsDir() {
+	if folderOnly && !info.IsDir() {
 		return "", ErrNotAFolder
 	}
 	name, err := ValidateFolderName(newName)
@@ -101,20 +106,16 @@ func RenameFolder(oldPath, newName string) (string, error) {
 		}
 	}
 
-	if caseOnly {
-		tmp := filepath.Join(filepath.Dir(src), ".deskmagnet-rename-"+StableID(src)+".tmp")
-		_ = os.Remove(tmp)
-		if err := os.Rename(src, tmp); err != nil {
-			return "", err
-		}
-		if err := os.Rename(tmp, dst); err != nil {
-			_ = os.Rename(tmp, src) // best-effort rollback
-			return "", err
-		}
-		return dst, nil
+	// MoveFile does not replace a conflicting destination, even if it appeared after Lstat.
+	from, e := windows.UTF16PtrFromString(src)
+	if e != nil {
+		return "", e
 	}
-
-	if err := os.Rename(src, dst); err != nil {
+	to, e := windows.UTF16PtrFromString(dst)
+	if e != nil {
+		return "", e
+	}
+	if err := windows.MoveFile(from, to); err != nil {
 		return "", err
 	}
 	return dst, nil

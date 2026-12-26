@@ -51,7 +51,7 @@ type Backend interface {
 	Bootstrap() BootstrapState
 	Refresh() (desktop.Snapshot, error)
 	Search(view, category, query string) search.SearchResponse
-	SearchDrives(query string, limit int, enrich bool) driveindex.DriveSearchResponse
+	SearchDrives(query string, limit int, enrich bool, kind string) driveindex.DriveSearchResponse
 	GetDriveStatuses() []driveindex.DriveStatus
 	SetDriveEnabled(letter string, enabled bool) ([]driveindex.DriveStatus, error)
 	RebuildDriveIndex(letter string)
@@ -80,6 +80,7 @@ type Backend interface {
 	SetFolderStyle(id, badge, color string) error
 	TogglePin(id string) (bool, error)
 	SetItemCategory(id, cat string) error
+	ApplyCategories(changes, expected config.Categories) (config.Categories, error)
 	GetIconPNG(ctx context.Context, path, ver, style, theme string) ([]byte, error)
 	CheckUpdate() (UpdateInfo, error)
 	DownloadUpdate(version string) error

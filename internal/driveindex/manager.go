@@ -3,7 +3,6 @@
 package driveindex
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -38,6 +37,9 @@ type DriveStatus struct {
 
 // DriveSearchItem represents a single matched file or folder from an indexed local drive.
 type DriveSearchItem struct {
+	Size          int64                 `json:"size"`
+	SizeKnown     bool                  `json:"sizeKnown"`
+	Modified      int64                 `json:"modified"`
 	ID            string                `json:"id"`
 	Name          string                `json:"name"`
 	Path          string                `json:"path"`
@@ -63,6 +65,8 @@ type DriveSearchResponse struct {
 }
 
 type driveWorker struct {
+	scanMu     sync.Mutex
+	duringScan map[string]struct{}
 	letter     string
 	root       string
 	enabled    bool
@@ -128,7 +132,7 @@ func NewManager(cacheDir string, skipNoise bool, onChanged func([]DriveStatus), 
 }
 
 // SyncEnabled applies persisted opt-in drive letters on startup.
-// If a valid .idx already exists on disk, it memory-maps immediately (<2ms) without rescanning!
+// Serve the mapped checkpoint first, then reconcile offline changes in the background.
 func (m *Manager) SyncEnabled(letters []string, skipNoise bool) {
 	want := make(map[string]bool, len(letters))
 	for _, l := range letters {
@@ -260,7 +264,11 @@ func (m *Manager) Statuses() []DriveStatus {
 // Search queries all ready enabled drives concurrently and returns top ranked results.
 // Superseded queries abort their chunk scans, and repeated queries are served from a
 // small versioned response cache while typing/backspacing.
-func (m *Manager) Search(rawQuery string, limit int, enrich bool) DriveSearchResponse {
+func (m *Manager) Search(rawQuery string, limit int, enrich bool, kinds ...string) DriveSearchResponse {
+	kind := ""
+	if len(kinds) > 0 {
+		kind = kinds[0]
+	}
 	start := time.Now()
 	q := strings.ToLower(strings.TrimSpace(rawQuery))
 	if limit <= 0 || limit > 200 {
@@ -271,7 +279,7 @@ func (m *Manager) Search(rawQuery string, limit int, enrich bool) DriveSearchRes
 	version := m.indexVersion.Load()
 	cacheKey := ""
 	if q != "" {
-		cacheKey = fmt.Sprintf("%d|%s|%t|%d", limit, q, enrich, version)
+		cacheKey = fmt.Sprintf("%s|%d|%s|%t|%d", kind, limit, q, enrich, version)
 		if cached, ok := m.cacheLookup(cacheKey); ok {
 			cached.Query = rawQuery
 			cached.DurationMs = float64(time.Since(start).Microseconds()) / 1000.0
@@ -279,6 +287,22 @@ func (m *Manager) Search(rawQuery string, limit int, enrich bool) DriveSearchRes
 		}
 	}
 
+	kind, options, _ := strings.Cut(kind, "|")
+	order, _, _ := strings.Cut(options, "|")
+	drive := ""
+	var words []string
+	for _, field := range strings.Fields(q) {
+		switch {
+		case len(field) == 2 && field[1] == ':' && field[0] >= 'a' && field[0] <= 'z':
+			drive = strings.ToUpper(field[:1])
+		case strings.HasPrefix(field, "ext:") && len(field) > 4:
+			kind = field
+			words = append(words, "."+field[4:])
+		default:
+			words = append(words, field)
+		}
+	}
+	q = strings.Join(words, " ")
 	m.mu.RLock()
 	type readyPair struct {
 		letter string
@@ -287,6 +311,9 @@ func (m *Manager) Search(rawQuery string, limit int, enrich bool) DriveSearchRes
 	var ready []readyPair
 	var enabledLetters []string
 	for _, fi := range m.fixedInfo {
+		if drive != "" && fi.Letter != drive {
+			continue
+		}
 		dw := m.drives[fi.Letter]
 		if dw != nil && dw.enabled {
 			enabledLetters = append(enabledLetters, fi.Letter)
@@ -313,6 +340,9 @@ func (m *Manager) Search(rawQuery string, limit int, enrich bool) DriveSearchRes
 	fields := strings.Fields(q)
 	tokens := make([][]byte, 0, len(fields))
 	for _, f := range fields {
+		if f == "*" {
+			f = ""
+		}
 		tokens = append(tokens, []byte(f))
 	}
 	aborted := func() bool { return m.searchGen.Load() != gen }
@@ -329,7 +359,7 @@ func (m *Manager) Search(rawQuery string, limit int, enrich bool) DriveSearchRes
 		go func(i int, rp readyPair) {
 			defer wg.Done()
 			defer rp.idx.release()
-			cands, hits := rp.idx.searchWithAbort(tokens, limit, aborted)
+			cands, hits := rp.idx.searchWithAbort(tokens, limit, aborted, kind+"|"+options)
 			parts[i] = partRes{letter: rp.letter, items: cands, hits: hits}
 		}(i, rp)
 	}
@@ -355,15 +385,13 @@ func (m *Manager) Search(rawQuery string, limit int, enrich bool) DriveSearchRes
 			extClean := "DIR"
 			if !c.isDir {
 				extClean = strings.ToUpper(strings.TrimPrefix(extRaw, "."))
-				if r := []rune(extClean); len(r) > 4 {
-					extClean = string(r[:4])
-				}
+
 				if extClean == "" {
 					extClean = "FILE"
 				}
 			}
 			all = append(all, DriveSearchItem{
-				ID:            "disk:" + c.path,
+				Size: c.size, SizeKnown: c.known, Modified: c.modified, ID: "disk:" + c.path,
 				Name:          c.name,
 				Path:          c.path,
 				Dir:           c.dir,
@@ -379,13 +407,7 @@ func (m *Manager) Search(rawQuery string, limit int, enrich bool) DriveSearchRes
 	}
 
 	slices.SortStableFunc(all, func(a, b DriveSearchItem) int {
-		if c := cmp.Compare(b.Score, a.Score); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(len(a.Name), len(b.Name)); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Path, b.Path)
+		return Compare(order, a.key(), b.key())
 	})
 	if len(all) > limit {
 		all = all[:limit]
@@ -438,6 +460,7 @@ func (m *Manager) applyDriveLocked(letter string, enabled, forceRebuild bool) {
 			dw.idx.Close()
 			dw.idx = nil
 		}
+		_ = os.Remove(m.indexPath(letter) + ".delta")
 		// In-flight searches may still pin the mapping briefly; try removal now and
 		// fall back to a retry loop once the last pin is released.
 		if err := os.Remove(m.indexPath(letter)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -459,7 +482,7 @@ func (m *Manager) applyDriveLocked(letter string, enabled, forceRebuild bool) {
 	dw.errMsg = ""
 	idxFile := m.indexPath(letter)
 
-	if !forceRebuild && dw.idx != nil && dw.state == "ready" {
+	if !forceRebuild && (dw.idx != nil && dw.state == "ready" || dw.state == "indexing") {
 		return
 	}
 
@@ -472,6 +495,18 @@ func (m *Manager) applyDriveLocked(letter string, enabled, forceRebuild bool) {
 			dw.indexBytes = mapped.fileBytes
 			dw.updatedAt = mapped.builtAt
 			m.startWatcherLocked(dw)
+			// Serve the checkpoint immediately. Reconcile changes made while the app was closed.
+			ctx, cancel := context.WithCancel(context.Background())
+			dw.cancelScan = cancel
+			skip := m.skipNoise
+			go func() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(20 * time.Second):
+				}
+				m.runScan(ctx, letter, dw.root, idxFile, skip)
+			}()
 			return
 		}
 	}
@@ -487,6 +522,7 @@ func (m *Manager) applyDriveLocked(letter string, enabled, forceRebuild bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	dw.cancelScan = cancel
 	dw.state = "indexing"
+	m.startWatcherLocked(dw)
 	dw.fileCount = 0
 	skipNoise := m.skipNoise
 
@@ -515,34 +551,45 @@ func (m *Manager) startWatcherLocked(dw *driveWorker) {
 		}
 	}
 	go watchDriveSubtree(wCtx, root, func(action uint32, fullPath string) {
-		if skipNoise && shouldSkipPath(fullPath) {
+		if wCtx.Err() != nil || strings.EqualFold(filepath.Dir(fullPath), m.cacheDir) || skipNoise && shouldSkipPath(fullPath) {
 			return
 		}
-		m.mu.RLock()
+		m.mu.Lock()
 		cur := m.drives[letter]
-		var idx *mappedIndex
-		if cur != nil && cur.enabled && cur.idx != nil && cur.idx.acquire() {
-			idx = cur.idx
-		}
-		m.mu.RUnlock()
-		if idx == nil {
+		if cur == nil || !cur.enabled || wCtx.Err() != nil {
+			m.mu.Unlock()
 			return
 		}
+		scanning := cur.duringScan != nil
+		if scanning {
+			cur.duringScan[fullPath] = struct{}{}
+		}
+		idx := cur.idx
+		if idx == nil || !idx.acquire() {
+			m.mu.Unlock()
+			return
+		}
+		m.mu.Unlock()
 		defer idx.release()
 
 		switch action {
-		case fileActionAdded, fileActionRenamedNewName:
+		case fileActionAdded, fileActionRenamedNewName, 3:
+			if strings.EqualFold(filepath.Dir(fullPath), filepath.Dir(m.indexPath(letter))) {
+				return
+			}
 			fi, err := os.Stat(fullPath)
-			isDir := err == nil && fi.IsDir()
-			n := idx.recordAdd(fullPath, isDir)
+			if err != nil || action == 3 && fi.IsDir() {
+				return
+			}
+			n := idx.recordEntry(fullPath, fi.IsDir(), deltaEntry{known: !fi.IsDir(), size: fi.Size(), modified: fi.ModTime().Unix()})
 			m.indexVersion.Add(1)
-			if n >= 3000 {
+			if n >= 3000 && !scanning {
 				m.Rebuild(letter)
 			}
 		case fileActionRemoved, fileActionRenamedOldName:
 			n := idx.recordRemove(fullPath)
 			m.indexVersion.Add(1)
-			if n >= 3000 {
+			if n >= 3000 && !scanning {
 				m.Rebuild(letter)
 			}
 		}
@@ -573,10 +620,26 @@ func (m *Manager) removeIndexWhenReleased(letter string) {
 }
 
 func (m *Manager) runScan(ctx context.Context, letter, root, idxFile string, skipNoise bool) {
+	m.mu.RLock()
+	worker := m.drives[letter]
+	m.mu.RUnlock()
+	if worker == nil {
+		return
+	}
+	worker.scanMu.Lock()
+	defer worker.scanMu.Unlock()
+	m.mu.Lock()
+	if ctx.Err() != nil || !worker.enabled || m.closed {
+		m.mu.Unlock()
+		return
+	}
+	worker.duringScan = make(map[string]struct{})
+	m.mu.Unlock()
+	defer func() { m.mu.Lock(); worker.duringScan = nil; m.mu.Unlock() }()
 	writer, err := newStreamingIndexWriter(idxFile)
 	if err != nil {
 		m.mu.Lock()
-		if dw := m.drives[letter]; dw != nil && dw.enabled {
+		if dw := m.drives[letter]; dw != nil && dw.enabled && ctx.Err() == nil {
 			dw.state = "error"
 			dw.errMsg = err.Error()
 		}
@@ -591,7 +654,7 @@ func (m *Manager) runScan(ctx context.Context, letter, root, idxFile string, ski
 			dw.fileCount = count
 		}
 		m.mu.Unlock()
-		m.emitStatuses()
+		m.emitProgress()
 	})
 	if err != nil {
 		writer.Abort()
@@ -599,7 +662,7 @@ func (m *Manager) runScan(ctx context.Context, letter, root, idxFile string, ski
 			return
 		}
 		m.mu.Lock()
-		if dw := m.drives[letter]; dw != nil && dw.enabled {
+		if dw := m.drives[letter]; dw != nil && dw.enabled && ctx.Err() == nil {
 			dw.state = "error"
 			dw.errMsg = err.Error()
 		}
@@ -612,6 +675,11 @@ func (m *Manager) runScan(ctx context.Context, letter, root, idxFile string, ski
 
 	// Unmap old index (if rebuilding) before atomic rename on Windows
 	m.mu.Lock()
+	if ctx.Err() != nil {
+		m.mu.Unlock()
+		writer.Abort()
+		return
+	}
 	if dw := m.drives[letter]; dw != nil && dw.idx != nil {
 		dw.idx.Close()
 		dw.idx = nil
@@ -630,7 +698,7 @@ func (m *Manager) runScan(ctx context.Context, letter, root, idxFile string, ski
 			return
 		}
 		m.mu.Lock()
-		if dw := m.drives[letter]; dw != nil && dw.enabled {
+		if dw := m.drives[letter]; dw != nil && dw.enabled && ctx.Err() == nil {
 			dw.state = "error"
 			dw.errMsg = err.Error()
 		}
@@ -642,7 +710,7 @@ func (m *Manager) runScan(ctx context.Context, letter, root, idxFile string, ski
 	mapped, err := openMappedIndex(idxFile)
 	if err != nil {
 		m.mu.Lock()
-		if dw := m.drives[letter]; dw != nil && dw.enabled {
+		if dw := m.drives[letter]; dw != nil && dw.enabled && ctx.Err() == nil {
 			dw.state = "error"
 			dw.errMsg = err.Error()
 		}
@@ -654,20 +722,32 @@ func (m *Manager) runScan(ctx context.Context, letter, root, idxFile string, ski
 	m.mu.Lock()
 	dw := m.drives[letter]
 	if dw == nil || !dw.enabled || ctx.Err() != nil || m.closed {
-		m.mu.Unlock()
+		workerEnabled := dw != nil && dw.enabled
 		mapped.Close()
-		if dw == nil || !dw.enabled {
+		if !workerEnabled {
 			_ = os.Remove(idxFile)
 		}
+		m.mu.Unlock()
 		return
 	}
+	for path := range dw.duringScan {
+		fi, e := os.Stat(path)
+		if errors.Is(e, os.ErrNotExist) {
+			mapped.recordRemove(path)
+		} else if e == nil {
+			mapped.recordEntry(path, fi.IsDir(), deltaEntry{size: fi.Size(), modified: fi.ModTime().Unix(), known: !fi.IsDir()})
+		}
+	}
+	dw.duringScan = nil
 	dw.idx = mapped
 	dw.state = "ready"
 	dw.fileCount = mapped.totalCount()
 	dw.indexBytes = sizeBytes
 	dw.updatedAt = builtAt
 	dw.errMsg = ""
-	m.startWatcherLocked(dw)
+	if dw.cancelWat == nil {
+		m.startWatcherLocked(dw)
+	}
 	m.mu.Unlock()
 
 	// Aggressively hand scan heap back to Windows right after building the mmap file!
@@ -680,6 +760,9 @@ func (m *Manager) runScan(ctx context.Context, letter, root, idxFile string, ski
 
 func (m *Manager) emitStatuses() {
 	m.indexVersion.Add(1)
+	m.emitProgress()
+}
+func (m *Manager) emitProgress() {
 	if m.onChanged != nil {
 		m.onChanged(m.Statuses())
 	}
@@ -758,10 +841,13 @@ func streamScanDirectoryTree(ctx context.Context, root string, skipNoise bool, w
 						if isDir && skipNoise && shouldSkipDir(name, full) {
 							continue
 						}
-						local = append(local, rawEntry{
-							isDir: isDir,
-							name:  name,
-						})
+						entry := rawEntry{isDir: isDir, name: name}
+						if fi, e := de.Info(); e == nil {
+							entry.known = !isDir
+							entry.size = fi.Size()
+							entry.modified = fi.ModTime().Unix()
+						}
+						local = append(local, entry)
 						if isDir {
 							subDirs = append(subDirs, full)
 						}

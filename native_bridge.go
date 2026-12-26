@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 
 	"deskmagnet/internal/config"
 	"deskmagnet/internal/desktop"
@@ -35,8 +36,8 @@ func (b nativeBackend) Search(view, category, query string) search.SearchRespons
 	return b.svc.Search(view, category, query)
 }
 
-func (b nativeBackend) SearchDrives(query string, limit int, enrich bool) driveindex.DriveSearchResponse {
-	return b.svc.SearchDrives(query, limit, enrich)
+func (b nativeBackend) SearchDrives(query string, limit int, enrich bool, kind string) driveindex.DriveSearchResponse {
+	return b.svc.SearchDrives(query, limit, enrich, kind)
 }
 
 func (b nativeBackend) GetDriveStatuses() []driveindex.DriveStatus {
@@ -193,4 +194,26 @@ func (b nativeBackend) InstallUpdate() error {
 
 func (b nativeBackend) Quit() {
 	b.svc.Quit()
+}
+
+func (b nativeBackend) ApplyCategories(changes, expected config.Categories) (config.Categories, error) {
+	a := b.svc.app
+	for id := range changes {
+		if a.lookupPath(id) == "" {
+			return nil, fmt.Errorf("项目已移除 · %s", id)
+		}
+	}
+	previous, err := a.store.ApplyCategories(changes, expected)
+	if err == nil {
+		a.refreshMetadata()
+	}
+	return previous, err
+}
+
+func (b nativeBackend) ClearHistory() error {
+	if e := b.svc.app.store.ClearHistory(); e != nil {
+		return e
+	}
+	b.svc.app.refreshMetadata()
+	return nil
 }

@@ -5,7 +5,8 @@ package driveindex
 import (
 	"bufio"
 	"bytes"
-	"cmp"
+	"encoding/json"
+
 	"container/heap"
 	"encoding/binary"
 	"errors"
@@ -21,9 +22,9 @@ import (
 	"unicode/utf8"
 )
 
-// DMIDX002 adds fixed chunk offsets in the header so multi-core search scans the mmap
+// DMIDX003 adds size and modification timestamps and retains fixed chunk offsets in the header so multi-core search scans the mmap
 // entry arena in parallel with zero allocations.
-var indexMagic = [8]byte{'D', 'M', 'I', 'D', 'X', '0', '0', '2'}
+var indexMagic = [8]byte{'D', 'M', 'I', 'D', 'X', '0', '0', '3'}
 
 const (
 	numSearchChunks = 8
@@ -32,22 +33,31 @@ const (
 )
 
 type rawEntry struct {
-	dirID uint32
-	isDir bool
-	name  string
+	size, modified int64
+	known          bool
+	dirID          uint32
+	isDir          bool
+	name           string
 }
 
 type deltaEntry struct {
-	name      string
-	dir       string
-	path      string
-	lowerPath string // lowercased path cached at record time (no per-query ToLower)
-	isDir     bool
+	size, modified int64
+	known          bool
+	name           string
+	dir            string
+	path           string
+	lowerPath      string // lowercased path cached at record time (no per-query ToLower)
+	isDir          bool
 }
 
 // mappedIndex provides zero-GC parallel sequential search over a memory-mapped .idx file
 // plus a lightweight in-memory delta overlay for live filesystem additions/removals.
+type chunkMatches struct {
+	token, kind string
+	offsets     []uint64
+}
 type mappedIndex struct {
+	prefixes      [numSearchChunks]atomic.Pointer[chunkMatches]
 	view          *mappedView
 	dirCount      uint32
 	entryCount    uint32
@@ -57,9 +67,12 @@ type mappedIndex struct {
 	builtAt       int64
 	fileBytes     int64
 
-	deltaMu sync.RWMutex
-	added   map[string]deltaEntry // lowercased full path -> entry
-	removed map[string]bool       // lowercased full path -> deleted
+	deltaPath          string
+	timer              *time.Timer
+	stopped, restoring bool
+	deltaMu            sync.RWMutex
+	added              map[string]deltaEntry // lowercased full path -> entry
+	removed            map[string]bool       // lowercased full path -> deleted
 
 	// refs counts the manager's owner reference plus any in-flight searches.
 	// Unmapping happens only when the last reference is released.
@@ -144,7 +157,7 @@ func (w *streamingIndexWriter) WriteDirBatch(dir string, children []rawEntry) er
 	defer w.mu.Unlock()
 
 	dirID := w.dirCount
-	var hdr [8]byte
+	var hdr [23]byte
 	binary.LittleEndian.PutUint16(hdr[:2], uint16(len(dir)))
 	if _, err := w.dirBuf.Write(hdr[:2]); err != nil {
 		return err
@@ -184,15 +197,20 @@ func (w *streamingIndexWriter) WriteDirBatch(dir string, children []rawEntry) er
 		if children[i].isDir {
 			flags |= flagIsDir
 		}
+		if children[i].known {
+			flags |= 2
+		}
+		binary.LittleEndian.PutUint64(hdr[7:15], uint64(children[i].size))
+		binary.LittleEndian.PutUint64(hdr[15:23], uint64(children[i].modified))
 		hdr[4] = flags
 		binary.LittleEndian.PutUint16(hdr[5:7], uint16(len(name)))
-		if _, err := w.entBuf.Write(hdr[:7]); err != nil {
+		if _, err := w.entBuf.Write(hdr[:23]); err != nil {
 			return err
 		}
 		if _, err := w.entBuf.WriteString(name); err != nil {
 			return err
 		}
-		w.entBytes += 7 + uint64(len(name))
+		w.entBytes += 23 + uint64(len(name))
 		w.entryCount++
 	}
 	return nil
@@ -288,6 +306,7 @@ func (w *streamingIndexWriter) Finalize(builtAt int64) (int64, uint32, uint32, e
 	}
 
 	_ = os.Remove(w.finalPath)
+	_ = os.Remove(w.finalPath + ".delta")
 	var renameErr error
 	for attempt := 0; attempt < 20; attempt++ {
 		renameErr = os.Rename(tmpOut, w.finalPath)
@@ -352,12 +371,21 @@ func openMappedIndex(path string) (*mappedIndex, error) {
 		return nil, errors.New("invalid index table offsets")
 	}
 
+	if uint64(dirCount) > (entryTableOff-dirTableOff)/2 || uint64(entryCount) > (uint64(len(data))-entryTableOff)/24 || entryTableOff > 1<<32-1 {
+		view.Close()
+		return nil, errors.New("invalid index counts")
+	}
 	var chunks [numSearchChunks]uint64
 	for i := range numSearchChunks {
 		off := 40 + i*8
 		v := binary.LittleEndian.Uint64(data[off : off+8])
 		if v < entryTableOff || v > uint64(len(data)) {
-			v = uint64(len(data))
+			view.Close()
+			return nil, errors.New("invalid chunk offset")
+		}
+		if i > 0 && v < chunks[i-1] {
+			view.Close()
+			return nil, errors.New("unordered chunks")
 		}
 		chunks[i] = v
 	}
@@ -392,7 +420,12 @@ func openMappedIndex(path string) (*mappedIndex, error) {
 		added:         map[string]deltaEntry{},
 		removed:       map[string]bool{},
 	}
-	idx.refs.Store(1) // manager owner reference
+	idx.deltaPath = path + ".delta"
+	idx.refs.Store(1)
+	if err := idx.restoreDelta(); err != nil {
+		idx.Close()
+		return nil, err
+	}
 	return idx, nil
 }
 
@@ -425,6 +458,14 @@ func (idx *mappedIndex) release() {
 // Close drops the manager's owner reference; the mapping stays alive while
 // in-flight searches still hold acquire() pins.
 func (idx *mappedIndex) Close() {
+	idx.deltaMu.Lock()
+	if idx.stopped {
+		idx.deltaMu.Unlock()
+		return
+	}
+	idx.stopped = true
+	idx.flushLocked()
+	idx.deltaMu.Unlock()
 	idx.release()
 }
 
@@ -453,18 +494,28 @@ func (idx *mappedIndex) dirBytes(dirID uint32) []byte {
 }
 
 func (idx *mappedIndex) recordAdd(fullPath string, isDir bool) int {
+	var e deltaEntry
+	if fi, err := os.Stat(fullPath); err == nil {
+		e.known = !fi.IsDir()
+		e.size = fi.Size()
+		e.modified = fi.ModTime().Unix()
+	}
+	return idx.recordEntry(fullPath, isDir, e)
+}
+func (idx *mappedIndex) recordEntry(fullPath string, isDir bool, e deltaEntry) int {
 	key := strings.ToLower(fullPath)
 	name := filepath.Base(fullPath)
 	dir := filepath.Dir(fullPath)
 	idx.deltaMu.Lock()
 	delete(idx.removed, key)
-	idx.added[key] = deltaEntry{
+	idx.added[key] = deltaEntry{size: e.size, modified: e.modified, known: e.known,
 		name:      name,
 		dir:       dir,
 		path:      fullPath,
 		lowerPath: key,
 		isDir:     isDir,
 	}
+	idx.scheduleCheckpointLocked()
 	n := len(idx.added) + len(idx.removed)
 	idx.deltaMu.Unlock()
 	return n
@@ -475,6 +526,7 @@ func (idx *mappedIndex) recordRemove(fullPath string) int {
 	idx.deltaMu.Lock()
 	delete(idx.added, key)
 	idx.removed[key] = true
+	idx.scheduleCheckpointLocked()
 	n := len(idx.added) + len(idx.removed)
 	idx.deltaMu.Unlock()
 	return n
@@ -492,34 +544,31 @@ func (idx *mappedIndex) totalCount() int {
 }
 
 type searchCandidate struct {
-	name  string
-	dir   string
-	path  string
-	isDir bool
-	score int
-	hlA   int
-	hlB   int
+	size, modified int64
+	known          bool
+	name           string
+	dir            string
+	path           string
+	isDir          bool
+	score          int
+	hlA            int
+	hlB            int
 }
 
-// Candidate selection order: higher score wins; on equal score the shorter name
-// wins. The heap keeps the weakest kept candidate at index 0 so a new hit only
-// needs one comparison against it.
-func candidateWorse(a, b searchCandidate) bool {
-	if a.score != b.score {
-		return a.score < b.score
-	}
-	return len(a.name) > len(b.name)
-}
-
+// Keep the weakest retained candidate at the heap root, using the same
+// ordering as the cross-drive merge.
 type candidateHeap struct {
+	order string
 	items []searchCandidate
 	cap   int
 }
 
-func (h *candidateHeap) Len() int           { return len(h.items) }
-func (h *candidateHeap) Less(i, j int) bool { return candidateWorse(h.items[i], h.items[j]) }
-func (h *candidateHeap) Swap(i, j int)      { h.items[i], h.items[j] = h.items[j], h.items[i] }
-func (h *candidateHeap) Push(x any)         { h.items = append(h.items, x.(searchCandidate)) }
+func (h *candidateHeap) Len() int { return len(h.items) }
+func (h *candidateHeap) Less(i, j int) bool {
+	return Compare(h.order, h.items[i].key(), h.items[j].key()) > 0
+}
+func (h *candidateHeap) Swap(i, j int) { h.items[i], h.items[j] = h.items[j], h.items[i] }
+func (h *candidateHeap) Push(x any)    { h.items = append(h.items, x.(searchCandidate)) }
 func (h *candidateHeap) Pop() any {
 	old := h.items
 	n := len(old)
@@ -535,10 +584,10 @@ var searchSlots = make(chan struct{}, max(1, runtime.GOMAXPROCS(0)))
 // search scans the memory-mapped entry stream in parallel across CPU cores with
 // per-directory memoization and zero heap allocations on non-matching entries.
 func (idx *mappedIndex) search(tokens [][]byte, limit int) ([]searchCandidate, int) {
-	return idx.searchWithAbort(tokens, limit, nil)
+	return idx.searchWithAbort(tokens, limit, nil, "")
 }
 
-func (idx *mappedIndex) searchWithAbort(tokens [][]byte, limit int, abort func() bool) (matches []searchCandidate, totalHits int) {
+func (idx *mappedIndex) searchWithAbort(tokens [][]byte, limit int, abort func() bool, kind string) (matches []searchCandidate, totalHits int) {
 	if idx == nil || idx.view == nil || len(tokens) == 0 {
 		return nil, 0
 	}
@@ -546,6 +595,19 @@ func (idx *mappedIndex) searchWithAbort(tokens [][]byte, limit int, abort func()
 		limit = 60
 	}
 
+	kind, order, _ := strings.Cut(kind, "|")
+	order, raw, _ := strings.Cut(order, "|")
+	var f Filter
+	if raw != "" {
+		if json.Unmarshal([]byte(raw), &f) != nil {
+			return nil, 0
+		}
+		var err error
+		f, err = f.Compile()
+		if err != nil {
+			return nil, 0
+		}
+	}
 	idx.deltaMu.RLock()
 	hasRemoved := len(idx.removed) > 0
 	var removedSnap map[string]bool
@@ -563,6 +625,10 @@ func (idx *mappedIndex) searchWithAbort(tokens [][]byte, limit int, abort func()
 	}
 	idx.deltaMu.RUnlock()
 
+	dirtyDirs := make(map[string]bool)
+	for path := range removedSnap {
+		dirtyDirs[filepath.Dir(path)] = true
+	}
 	var seenDelta map[string]bool
 	if len(addedList) > 0 {
 		seenDelta = make(map[string]bool, len(addedList))
@@ -577,17 +643,27 @@ func (idx *mappedIndex) searchWithAbort(tokens [][]byte, limit int, abort func()
 			lowPath = strings.ToLower(ae.path)
 		}
 		seenDelta[lowPath] = true
+		dirtyDirs[filepath.Dir(lowPath)] = true
+		if !matchesKind(kind, []byte(ae.name), ae.isDir) {
+			continue
+		}
+		if !f.Accept([]byte(ae.dir), []byte(ae.name), ae.size, ae.modified, ae.known) {
+			continue
+		}
 		sc, hlA, hlB := scoreBytes([]byte(ae.name), []byte(ae.dir), tokens)
+		if sc <= 0 && len(tokens) == 1 && f.Fuzzy {
+			sc = approximate([]byte(ae.name), tokens[0])
+		}
 		if sc <= 0 {
 			continue
 		}
 		totalHits++
 		out = append(out, searchCandidate{
-			name:  ae.name,
+			size: ae.size, known: ae.known, modified: ae.modified, name: ae.name,
 			dir:   ae.dir,
 			path:  ae.path,
 			isDir: ae.isDir,
-			score: sc + 15,
+			score: max(1, sc+15-pathPenalty([]byte(ae.dir))),
 			hlA:   hlA,
 			hlB:   hlB,
 		})
@@ -598,7 +674,10 @@ func (idx *mappedIndex) searchWithAbort(tokens [][]byte, limit int, abort func()
 
 	// 2. Parallel chunk scan over the mmap byte arena
 	dataLen := uint64(len(idx.view.data))
-	type chunkRange struct{ start, end uint64 }
+	type chunkRange struct {
+		start, end uint64
+		slot       int
+	}
 	var ranges []chunkRange
 	for i := range numSearchChunks {
 		s := idx.chunkOffsets[i]
@@ -607,13 +686,13 @@ func (idx *mappedIndex) searchWithAbort(tokens [][]byte, limit int, abort func()
 			e = idx.chunkOffsets[i+1]
 		}
 		if s < e && s < dataLen {
-			ranges = append(ranges, chunkRange{s, min(e, dataLen)})
+			ranges = append(ranges, chunkRange{s, min(e, dataLen), i})
 		}
 	}
 
 	if len(ranges) == 1 || runtime.GOMAXPROCS(0) <= 1 || cap(searchSlots) <= 1 {
 		for _, rg := range ranges {
-			cands, hits := idx.scanChunk(rg.start, rg.end, tokens, limit, hasRemoved, removedSnap, seenDelta, abort)
+			cands, hits := idx.scanChunk(rg.slot, rg.start, rg.end, tokens, limit, removedSnap, seenDelta, dirtyDirs, abort, kind, order, f)
 			totalHits += hits
 			out = append(out, cands...)
 		}
@@ -630,7 +709,7 @@ func (idx *mappedIndex) searchWithAbort(tokens [][]byte, limit int, abort func()
 				defer wg.Done()
 				searchSlots <- struct{}{}
 				defer func() { <-searchSlots }()
-				c, h := idx.scanChunk(rg.start, rg.end, tokens, limit, hasRemoved, removedSnap, seenDelta, abort)
+				c, h := idx.scanChunk(rg.slot, rg.start, rg.end, tokens, limit, removedSnap, seenDelta, dirtyDirs, abort, kind, order, f)
 				results[i] = chunkResult{cands: c, hits: h}
 			}(i, rg)
 		}
@@ -642,13 +721,7 @@ func (idx *mappedIndex) searchWithAbort(tokens [][]byte, limit int, abort func()
 	}
 
 	slices.SortStableFunc(out, func(a, b searchCandidate) int {
-		if c := cmp.Compare(b.score, a.score); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(len(a.name), len(b.name)); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.path, b.path)
+		return Compare(order, a.key(), b.key())
 	})
 	if len(out) > limit {
 		out = out[:limit]
@@ -656,23 +729,23 @@ func (idx *mappedIndex) searchWithAbort(tokens [][]byte, limit int, abort func()
 	return out, totalHits
 }
 
-func (idx *mappedIndex) scanChunk(
+func (idx *mappedIndex) scanChunk(slot int,
 	startOff, endOff uint64,
 	tokens [][]byte,
 	limit int,
-	hasRemoved bool,
 	removedSnap map[string]bool,
-	seenDelta map[string]bool,
-	abort func() bool,
+	seenDelta, dirtyDirs map[string]bool,
+	abort func() bool, kind, order string, f Filter,
 ) ([]searchCandidate, int) {
 	data := idx.view.data
 	pos := startOff
 	tok0 := tokens[0]
 	multiTok := len(tokens) > 1
 	capHits := max(limit, 16)
-	h := &candidateHeap{items: make([]searchCandidate, 0, min(capHits, 64)), cap: capHits}
+	h := &candidateHeap{order: order, items: make([]searchCandidate, 0, min(capHits, 64)), cap: capHits}
 	totalHits := 0
 	iter := 0
+	var dirty bool
 
 	// Memoize directory-level token matching across consecutive files in the same dirID!
 	// Cuts multi-token search work by ~10x with zero allocations.
@@ -681,37 +754,81 @@ func (idx *mappedIndex) scanChunk(
 		cachedDirBytes []byte
 		cachedDirMask  uint64 // bit i set if cachedDirBytes contains tokens[i]
 		cachedDirDepth int
+		cachedPenalty  int
 		useDirMask     = multiTok && len(tokens) <= 64
 	)
 
-	for pos+7 <= endOff {
+	// Only reuse complete base-file matches. Delta overlays are always evaluated afresh.
+	var prior, next *chunkMatches
+	if !multiTok && (!f.Fuzzy || bytes.IndexFunc(tok0, func(r rune) bool { return r < 'a' || r > 'z' }) >= 0) {
+		prior = idx.prefixes[slot].Load()
+		if prior != nil && (prior.kind != kind || !strings.HasPrefix(string(tok0), prior.token)) {
+			prior = nil
+		}
+		next = &chunkMatches{token: string(tok0), kind: kind}
+	}
+	for pos+23 <= endOff {
+		if prior != nil {
+			if iter >= len(prior.offsets) {
+				break
+			}
+			pos = prior.offsets[iter]
+		}
+		start := pos
 		iter++
 		if abort != nil && iter&4095 == 0 && abort() {
-			break
+			return nil, 0
 		}
 		dirID := binary.LittleEndian.Uint32(data[pos : pos+4])
 		flags := data[pos+4]
 		nameLen := uint64(binary.LittleEndian.Uint16(data[pos+5 : pos+7]))
-		pos += 7
+		size := int64(binary.LittleEndian.Uint64(data[pos+7 : pos+15]))
+		modified := int64(binary.LittleEndian.Uint64(data[pos+15 : pos+23]))
+		pos += 23
 		if pos+nameLen > endOff {
 			break
 		}
 		nameBytes := data[pos : pos+nameLen]
 		pos += nameLen
+		if !matchesKind(kind, nameBytes, flags&flagIsDir != 0) {
+			continue
+		}
 
 		if !multiTok {
 			nIdx := indexFoldBytes(nameBytes, tok0)
+			extra := 0
 			if nIdx < 0 {
-				continue
+				if f.Fuzzy {
+					extra = approximate(nameBytes, tok0)
+				}
+				if extra == 0 {
+					continue
+				}
+			}
+			if next != nil {
+				if len(next.offsets) < 8192 {
+					next.offsets = append(next.offsets, start)
+				} else {
+					next = nil
+				}
 			}
 			if dirID != cachedDirID {
 				cachedDirID = dirID
 				cachedDirBytes = idx.dirBytes(dirID)
+				dirty = len(dirtyDirs) > 0 && dirtyDirs[strings.ToLower(string(cachedDirBytes))]
+				cachedPenalty = pathPenalty(cachedDirBytes)
 				cachedDirDepth = min(bytes.Count(cachedDirBytes, []byte{'\\'})*4, 40)
 			}
+			if !f.Accept(cachedDirBytes, nameBytes, size, modified, flags&2 != 0) {
+				continue
+			}
 			sc, hlA, hlB := scoreSingleToken(nameBytes, tok0, nIdx, cachedDirDepth)
-			totalHits++
-			addCandidate(h, cachedDirBytes, nameBytes, flags&flagIsDir != 0, sc, hlA, hlB, hasRemoved, removedSnap, seenDelta)
+			if extra != 0 {
+				sc = extra
+			}
+			if addCandidate(h, size, modified, flags&2 != 0, cachedDirBytes, nameBytes, flags&flagIsDir != 0, max(1, sc-cachedPenalty), hlA, hlB, dirty, removedSnap, seenDelta) {
+				totalHits++
+			}
 			continue
 		}
 
@@ -719,6 +836,8 @@ func (idx *mappedIndex) scanChunk(
 		if dirID != cachedDirID {
 			cachedDirID = dirID
 			cachedDirBytes = idx.dirBytes(dirID)
+			dirty = len(dirtyDirs) > 0 && dirtyDirs[strings.ToLower(string(cachedDirBytes))]
+			cachedPenalty = pathPenalty(cachedDirBytes)
 			cachedDirDepth = min(bytes.Count(cachedDirBytes, []byte{'\\'})*4, 40)
 			cachedDirMask = 0
 			if useDirMask {
@@ -735,42 +854,64 @@ func (idx *mappedIndex) scanChunk(
 			continue
 		}
 
+		if !f.Accept(cachedDirBytes, nameBytes, size, modified, flags&2 != 0) {
+			continue
+		}
 		sc, hlA, hlB := scoreMultiToken(nameBytes, cachedDirBytes, cachedDirMask, useDirMask, cachedDirDepth, tokens)
 		if sc <= 0 {
 			continue
 		}
-		totalHits++
-		addCandidate(h, cachedDirBytes, nameBytes, flags&flagIsDir != 0, sc, hlA, hlB, hasRemoved, removedSnap, seenDelta)
+		if addCandidate(h, size, modified, flags&2 != 0, cachedDirBytes, nameBytes, flags&flagIsDir != 0, max(1, sc-cachedPenalty), hlA, hlB, dirty, removedSnap, seenDelta) {
+			totalHits++
+		}
+	}
+	if next != nil && (abort == nil || !abort()) {
+		idx.prefixes[slot].Store(next)
 	}
 	return h.items, totalHits
 }
 
 func addCandidate(
-	h *candidateHeap,
+	h *candidateHeap, size, modified int64, known bool,
 	dirBytes, nameBytes []byte,
 	isDir bool,
 	sc, hlA, hlB int,
-	hasRemoved bool,
+	dirty bool,
 	removedSnap map[string]bool,
 	seenDelta map[string]bool,
-) {
+) bool {
+	var fullPath string
+	if dirty {
+		fullPath = joinWinPath(string(dirBytes), string(nameBytes))
+		low := strings.ToLower(fullPath)
+		if removedSnap[low] || seenDelta[low] {
+			return false
+		}
+	}
 	full := len(h.items) >= h.cap
 	if full {
 		worst := h.items[0]
-		if sc < worst.score || (sc == worst.score && len(nameBytes) >= len(worst.name)) {
-			return
+		if h.order != "" {
+			a := Key{Name: string(nameBytes), Dir: isDir, Known: known, Size: size, Score: sc}
+			b := worst.key()
+			b.Path = ""
+			if Compare(h.order, a, b) > 0 {
+				return true
+			}
+		}
+		if h.order == "" && (sc < worst.score || sc == worst.score && len(nameBytes) > len(worst.name)) {
+			return true
+		}
+		if h.order == "" && sc == worst.score && len(nameBytes) == len(worst.name) && comparePath(dirBytes, nameBytes, worst.path) >= 0 {
+			return true
 		}
 	}
 	dirStr := string(dirBytes)
 	nameStr := string(nameBytes)
-	fullPath := joinWinPath(dirStr, nameStr)
-	if hasRemoved || len(seenDelta) > 0 {
-		lowPath := strings.ToLower(fullPath)
-		if (hasRemoved && removedSnap[lowPath]) || seenDelta[lowPath] {
-			return
-		}
+	if fullPath == "" {
+		fullPath = joinWinPath(dirStr, nameStr)
 	}
-	cand := searchCandidate{
+	cand := searchCandidate{size: size, known: known, modified: modified,
 		name:  nameStr,
 		dir:   dirStr,
 		path:  fullPath,
@@ -780,13 +921,26 @@ func addCandidate(
 		hlB:   hlB,
 	}
 	if full {
+		if Compare(h.order, cand.key(), h.items[0].key()) >= 0 {
+			return true
+		}
 		h.items[0] = cand
 		heap.Fix(h, 0)
-		return
+		return true
 	}
 	heap.Push(h, cand)
+	return true
 }
 
+func pathPenalty(dir []byte) int {
+	for seg := range bytes.SplitSeq(dir, []byte{'\\'}) {
+		switch strings.ToLower(string(seg)) {
+		case "node_modules", "build", "dist", "target", ".git", "__pycache__", "cache", ".cache", "obj":
+			return 100
+		}
+	}
+	return 0
+}
 func joinWinPath(dir, name string) string {
 	if len(dir) == 0 {
 		return name
@@ -914,4 +1068,25 @@ func indexFoldBytes(hay, needleLower []byte) int {
 		}
 	}
 	return -1
+}
+
+func comparePath(dir, name []byte, path string) int {
+	n := min(len(dir), len(path))
+	if c := strings.Compare(string(dir[:n]), path[:n]); c != 0 {
+		return c
+	}
+	if n < len(dir) {
+		return 1
+	}
+	path = path[n:]
+	if n > 0 && dir[n-1] != '\\' {
+		if len(path) == 0 {
+			return 1
+		}
+		if path[0] != '\\' {
+			return int('\\') - int(path[0])
+		}
+		path = path[1:]
+	}
+	return strings.Compare(string(name), path)
 }

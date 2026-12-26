@@ -42,6 +42,7 @@ export interface DesktopTag {
   colorKey: string;
   color: string;
   dark: string;
+  rule?: SmartRule;
   builtin?: boolean;
 }
 
@@ -93,6 +94,7 @@ export interface Identity {
 export type ItemKind = string;
 
 export interface Settings {
+  disableHistory: boolean;
   language: string;
   autoCheck: boolean;
   hotkey: string;
@@ -110,6 +112,14 @@ export interface Settings {
   indexedDrives: string[];
   indexSkipNoise: boolean;
   desktopTags?: DesktopTag[];
+}
+
+export interface SmartRule {
+  extensions?: string;
+  names?: string;
+  path?: string;
+  source?: string;
+  days?: number;
 }
 
 export interface Snapshot {

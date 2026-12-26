@@ -2,7 +2,7 @@
   "name": "DeskMagnet",
   "slug": "deskmagnet",
   "identifier": "com.deskmagnet.app",
-  "version": "1.1.5",
+  "version": "1.2.0",
   "copyright": "© 2026 DeskMagnet",
   "out": "build",
   "windows": {

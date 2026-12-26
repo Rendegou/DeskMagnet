@@ -5,7 +5,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -67,42 +66,39 @@ func (c *Controller) ctxMenuDimensions(st *ContextMenuState) (w, h float32) {
 	w = 256
 	switch st.Kind {
 	case CtxFolder:
-		return 258, 456
+		return 258, 520
 	case CtxTag:
 		tag, ok := c.tagByID(st.TagID, true)
 		if ok && !tag.Builtin {
-			return 254, 224
+			return 254, 284
 		}
-		return 254, 182
+		return 254, 204
 	case CtxSystem:
 		switch st.SystemKind {
 		case "pc":
-			return 236, 326
+			return 236, 350
 		case "explorer":
-			return 236, 260
+			return 236, 240
 		default:
-			return 236, 164
+			return 236, 176
 		}
 	case CtxItem:
 		if st.Item.Category == "disk" {
 			if st.Item.Kind == desktop.KindFolder {
-				return 244, 198
+				return 244, 248
 			}
-			return 244, 166
+			return 244, 216
 		}
 		extra := float32(0)
 		if st.Item.Kind == desktop.KindFolder {
-			extra = 62
+			extra = 68
 		}
-		if len(c.tags.Peek()) > 5 {
-			extra += 28
-		}
-		return 258, 316 + extra
+		return 258, 380 + extra
 	case CtxDirEntry:
 		if st.DirEntry.IsDir {
-			return 244, 228
+			return 244, 276
 		}
-		return 244, 166
+		return 244, 240
 	default:
 		return w, 240
 	}
@@ -178,12 +174,20 @@ func (c *Controller) buildContextMenuOverlay() {
 			s.Padding(U8),
 			s.Gap(U2),
 			s.Radius(U20),
-			s.Background(ColPopoverBg),
+			s.Background(ColSurfaceElev),
 			s.BorderWidth(1),
-			s.BorderColor(ColPopoverBorder),
+			s.BorderColor(ColIslandBorder),
 			s.Shadow(s.BoxShadow{Y: U12, Blur: U32, Color: ColPopoverShadow}),
-			ui.Animate(&ui.Transition{Animation: AnimFast, Opacity: true, Pose: true}),
-			s.Enter(s.Opacity(0), s.X(-U6), s.Scale(0.96)),
+			s.Origin(0, 0),
+			ui.Animate(&ui.Transition{
+				Animation:    AnimMenu,
+				Opacity:      true,
+				Pose:         true,
+				ExitDuration: 140 * time.Millisecond,
+				ExitEase:     ui.EaseOut,
+				ExitDelay:    -1,
+			}),
+			s.Enter(s.Opacity(0), s.X(-U6), s.Scale(0.95)),
 			s.Exit(s.Opacity(0)),
 		).Children(func() {
 			switch st.Kind {
@@ -242,7 +246,8 @@ func (c *Controller) ctxMenuHeader(title, meta, dotHex string) {
 func (c *Controller) ctxMenuSep() {
 	ui.Box().Style(
 		s.Width(s.Fill),
-		s.Height(1),
+		s.Height(2),
+		s.Radius(1),
 		s.Background(ColRailDivider),
 		s.Margin(U4, U8),
 	)
@@ -264,18 +269,19 @@ func (c *Controller) ctxMenuRow(icon *ui.SVG, label string, danger, disabled boo
 
 	row := ui.Row().Group().Style(
 		s.Width(s.Fill),
-		s.Height(U28),
+		s.Height(U34),
 		s.Align(s.Center),
 		s.Gap(U8),
 		s.Padding(0, U10),
-		s.Radius(U10),
+		s.Radius(U12),
 		s.Background(s.Transparent),
+		s.When(disabled, s.Opacity(0.36)),
 		s.When(func() bool { return !disabled },
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(hoverBg)),
-			s.Pressed(s.Background(ColSurfaceActive), s.Scale(0.985)),
+			s.Pressed(s.Background(ColSurfaceActive), s.Scale(0.98)),
 		),
-		ui.Animate(&ui.Transition{Animation: AnimSnap, Colors: true, Pose: true}),
+		ui.Animate(&ui.Transition{Animation: AnimPop, Colors: true, Pose: true}),
 	)
 	if !disabled && onClick != nil {
 		row.OnClick(func() {
@@ -308,7 +314,7 @@ func (c *Controller) ctxMenuRow(icon *ui.SVG, label string, danger, disabled boo
 			)
 		}
 		ui.Text(label).Style(
-			s.FontSize(FsUI),
+			s.FontSize(12),
 			s.FontWeight(s.Medium),
 			s.TextColor(fg),
 			s.SingleLine(true),
@@ -458,6 +464,7 @@ func (c *Controller) renderTagContextMenu(tid string) {
 		c.persistTags(next)
 	})
 	if !tag.Builtin {
+		c.ctxMenuRow(IconSliders, c.tPeek("智能规则"), false, false, func() { c.editRule(tag) })
 		c.ctxMenuSep()
 		c.ctxMenuRow(IconTrash, c.tPeek("删除标签"), true, false, func() {
 			cur := slices.Clone(c.tags.Peek())
@@ -480,6 +487,10 @@ func (c *Controller) renderTagContextMenu(tid string) {
 }
 
 func (c *Controller) renderItemContextMenu(item search.SearchResult) {
+	if item.Category == "system" || item.Category == "calc" {
+		c.ctxMenuRow(IconExternalLink, item.Name, false, false, func() { c.activateItem(item) })
+		return
+	}
 	if item.Category == "disk" {
 		c.ctxMenuHeader(item.Name, c.tPeek("已索引磁盘"), item.BadgeColor)
 		c.ctxMenuRow(IconExternalLink, c.tPeek("打开"), false, false, func() {
@@ -521,6 +532,21 @@ func (c *Controller) renderItemContextMenu(item search.SearchResult) {
 		go func() { _ = c.backend.RevealItem(item.ID) }()
 	})
 	c.ctxMenuSep()
+	// Inline quick-category pill strip (user and built-in categories, current gets accent solid)
+	ui.Column().Style(s.Width(s.Fill), s.Padding(U4, U8), s.Gap(U6)).Children(func() {
+		ui.Text(c.tPeek("快速归类")).Style(s.FontSize(FsCaption), s.FontWeight(s.Semibold), s.TextColor(ColTextSecondary))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(U6), s.Wrap(true)).Children(func() {
+			for _, cat := range c.quickCategories() {
+				ct := cat
+				isCur := item.Category == ct.ID
+				c.presetPill(func() string { return ct.Zh }, func() bool { return isCur }, func() {
+					c.closeContextMenu()
+					c.assignCategory(item.DesktopItem, ct.ID, ct.Zh)
+				})
+			}
+		})
+	})
+	c.ctxMenuSep()
 	pinLbl := c.tPeek("置顶磁贴")
 	if item.Pinned {
 		pinLbl = c.tPeek("取消置顶")
@@ -535,62 +561,13 @@ func (c *Controller) renderItemContextMenu(item search.SearchResult) {
 			}
 		}()
 	})
-
-	// Inline quick-category pill strip matching original .ctx-cat-pills (one-click, no awkward submenu)
-	ui.Column().Style(s.Width(s.Fill), s.Padding(U4, U8), s.Gap(U6)).Children(func() {
-		ui.Text(c.tPeek("快速归类")).Style(s.FontSize(FsCaption), s.FontWeight(s.Semibold), s.TextColor(ColTextSecondary))
-		ui.Row().Style(s.Width(s.Fill), s.Gap(U4), s.Wrap(true)).Children(func() {
-			for _, tg := range c.tags.Peek() {
-				tag := tg
-				isCur := item.Category == tag.ID
-				ui.Row().Style(
-					s.Height(U22),
-					s.Padding(0, U8),
-					s.Gap(U4),
-					s.Radius(PillRadius),
-					s.Align(s.Center),
-					s.Cursor(s.CursorPointer),
-					s.Background(func() s.Color {
-						if isCur {
-							return ColAccentSolid
-						}
-						return ColSurfaceSubtle
-					}),
-					s.When(func() bool { return !isCur }, s.Hover(s.Background(ColSurfaceHover))),
-				).OnClick(func() {
-					c.closeContextMenu()
-					go func() {
-						_ = c.backend.SetItemCategory(item.ID, tag.ID)
-						c.OnToast(c.tPeek("已归类") + " · " + c.tagLabelPeek(tag))
-					}()
-				}).Children(func() {
-					ui.Box().Style(
-						s.Size(U6),
-						s.Radius(PillRadius),
-						s.Background(ParseHexColor(tag.Color, s.Hex("#3B82F6"))),
-					)
-					ui.Text(c.tagLabelPeek(tag)).Style(
-						s.FontSize(FsCaption),
-						s.FontWeight(s.Medium),
-						s.TextColor(func() s.Color {
-							if isCur {
-								return ColAccentFg
-							}
-							return ColTextSecondary
-						}),
-					)
-				})
-			}
-		})
-	})
-
-	c.ctxMenuSep()
 	c.ctxMenuRow(IconCopy, c.tPeek("复制完整路径"), false, false, func() {
 		go func() {
 			_ = c.backend.CopyPath(item.ID)
 			c.OnToast(c.tPeek("已复制完整路径"))
 		}()
 	})
+	c.ctxMenuSep()
 	c.ctxMenuRow(IconTrash, c.tPeek("移至回收站…"), true, false, func() {
 		go func() {
 			if ok, _ := c.backend.TrashItem(item.ID); ok {
@@ -670,12 +647,12 @@ func (c *Controller) buildEnamelSwatchGrid(
 					s.Cursor(s.CursorPointer),
 					s.Shadow(
 						s.BoxShadow{Y: U2, Blur: 0, Color: chipDark},
-						s.BoxShadow{Y: U4, Blur: U8, Color: s.RGBA(18, 22, 30, 0.28)},
+						s.BoxShadow{Y: U4, Blur: U8, Color: s.RGBA(18, 22, 30, 0.22)},
 					),
 					s.Hover(s.Y(-U2), s.Scale(1.16)),
-					s.Pressed(s.Scale(0.92)),
+					s.Pressed(s.Scale(0.94)),
 					s.When(isActive, s.Scale(1.12)),
-					ui.Animate(&ui.Transition{Animation: AnimSnap, Pose: true}),
+					ui.Animate(&ui.Transition{Animation: AnimPop, Pose: true, Shadow: true}),
 				).OnHover(func(in bool) {
 					if hoverName == nil {
 						return
@@ -791,7 +768,7 @@ func (c *Controller) buildMatteHueSlider(
 			s.BorderColor(s.Hex("#FFFFFF")),
 			s.Shadow(s.BoxShadow{Y: U2, Blur: U6, Color: s.RGBA(18, 22, 30, 0.36)}),
 			s.GroupHover(s.Scale(1.14)),
-			ui.Animate(&ui.Transition{Animation: AnimSnap, Pose: true}),
+			ui.Animate(&ui.Transition{Animation: AnimPop, Pose: true}),
 		)
 	})
 }
@@ -806,17 +783,16 @@ func (c *Controller) renderEmbeddedEnamelPalette(
 	hoverName := ui.NewSignal("")
 	hueSig := ui.NewSignal(HueFromHex(activeHex))
 
-	var hueMu sync.Mutex
-	var hueTimer *time.Timer
+	var hueTimerCancel func()
 	scheduleHuePick := func(hex string) {
-		hueMu.Lock()
-		if hueTimer != nil {
-			hueTimer.Stop()
+		if hueTimerCancel != nil {
+			hueTimerCancel()
+			hueTimerCancel = nil
 		}
-		hueTimer = time.AfterFunc(60*time.Millisecond, func() {
+		hueTimerCancel = c.after(60*time.Millisecond, func() {
+			hueTimerCancel = nil
 			onPick("", hex)
 		})
-		hueMu.Unlock()
 	}
 
 	resolvedName := func() string {

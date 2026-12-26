@@ -506,29 +506,31 @@ type IconCache struct {
 	backend Backend
 	post    func(func())
 
-	mu      sync.Mutex
-	bitmaps map[string]*ui.Bitmap
-	loading map[string]bool
-	order   []string
-	maxKeep int
-	version *ui.Signal[int]
+	mu          sync.Mutex
+	bitmaps     map[string]*ui.Bitmap
+	loading     map[string]*ui.Signal[bool]
+	ctx         context.Context
+	cancel      context.CancelFunc
+	decodeSlots chan struct{}
+	order       []string
+	maxKeep     int
 }
 
 func NewIconCache(backend Backend, post func(func())) *IconCache {
-	return &IconCache{
+	ctx, cancel := context.WithCancel(context.Background())
+	return &IconCache{ctx: ctx, cancel: cancel, decodeSlots: make(chan struct{}, 2),
 		backend: backend,
 		post:    post,
 		bitmaps: map[string]*ui.Bitmap{},
-		loading: map[string]bool{},
+		loading: map[string]*ui.Signal[bool]{},
 		maxKeep: 72,
-		version: ui.NewSignal(0),
 	}
 }
 
-func (ic *IconCache) Version() *ui.Signal[int] { return ic.version }
-
 func (ic *IconCache) Clear() {
 	ic.mu.Lock()
+	ic.cancel()
+	ic.ctx, ic.cancel = context.WithCancel(context.Background())
 	clear(ic.bitmaps)
 	clear(ic.loading)
 	ic.order = nil
@@ -548,20 +550,37 @@ func (ic *IconCache) Get(path string, modTime int64, styleName, theme string) *u
 		ic.mu.Unlock()
 		return bmp
 	}
-	if ic.loading[key] {
+	if signal := ic.loading[key]; signal != nil {
 		ic.mu.Unlock()
+		signal.Get()
 		return nil
 	}
-	ic.loading[key] = true
+	signal := ui.NewSignal(false)
+	signal.Get()
+	ic.loading[key] = signal
+	ctx := ic.ctx
 	ic.mu.Unlock()
 
 	go func() {
-		pngBytes, err := ic.backend.GetIconPNG(context.Background(), path, ver, styleName, theme)
+		select {
+		case <-ctx.Done():
+			return
+		case ic.decodeSlots <- struct{}{}:
+		}
+		defer func() { <-ic.decodeSlots }()
+		if ctx.Err() != nil {
+			return
+		}
+		pngBytes, err := ic.backend.GetIconPNG(ctx, path, ver, styleName, theme)
 		var bmp *ui.Bitmap
 		if err == nil && len(pngBytes) > 0 {
 			bmp, _ = ui.DecodeBitmapScaled(pngBytes, 128)
 		}
 		ic.mu.Lock()
+		if ic.loading[key] != signal {
+			ic.mu.Unlock()
+			return
+		}
 		delete(ic.loading, key)
 		if bmp != nil {
 			if _, exists := ic.bitmaps[key]; !exists {
@@ -578,7 +597,7 @@ func (ic *IconCache) Get(path string, modTime int64, styleName, theme string) *u
 
 		if bmp != nil && ic.post != nil {
 			ic.post(func() {
-				ic.version.Update(func(v int) int { return v + 1 })
+				signal.Set(true)
 			})
 		}
 	}()

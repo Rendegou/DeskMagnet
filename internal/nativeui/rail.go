@@ -13,6 +13,82 @@ import (
 // Shared-element match key so the active rail capsule smoothly springs across rail items.
 type railActivePillKey struct{}
 
+// railRevealAttrs is the spring-open label reveal used when the rail expands:
+// each item slides in from -8px and fades, staggered 18ms (60ms base for folders, 40ms dock).
+func railRevealAttrs(index int) []s.Attr {
+	a := AnimFast
+	a.Delay = min(time.Duration(index)*18*time.Millisecond+40*time.Millisecond, 160*time.Millisecond)
+	return []s.Attr{
+		s.Enter(s.Opacity(0), s.X(-U8)),
+		ui.Animate(&ui.Transition{Animation: a, Opacity: true, Pose: true, ExitDuration: -1}),
+	}
+}
+
+type railSlideFrame struct {
+	Seq uint64
+	Dir int
+}
+
+func (c *Controller) railSlideFrames() []railSlideFrame {
+	dir := c.railSlideDir
+	if dir == 0 {
+		dir = 1
+	}
+	return []railSlideFrame{{Seq: c.railSlideSeq.Get(), Dir: dir}}
+}
+
+// railFolderIcon renders the 30px folder magnet with optional pin dot and launch-count pill.
+func (c *Controller) railFolderIcon(slotIdx int) ui.Element {
+	return ui.Box().Style(s.Size(U30), s.NoShrink(true), s.Position(s.Relative)).Children(func() {
+		ui.Image(func() ui.ImageSource {
+			f, _ := c.railSlotFolder(slotIdx, false)
+			return FolderMagnetSVG(f.Color, f.DarkColor, f.Stamp, f.Badge, c.isDark())
+		}).Style(s.Size(U30))
+		ui.Show(func() bool {
+			f, ok := c.railSlotFolder(slotIdx, false)
+			return ok && f.Pinned
+		}, func() {
+			ui.Box().Style(
+				s.Position(s.Absolute),
+				s.Top(-1),
+				s.Right(-1),
+				s.Size(U6),
+				s.Radius(PillRadius),
+				s.Background(ColBadgePinBg),
+				s.BorderWidth(1),
+				s.BorderColor(ColRailBg),
+			)
+		})
+		ui.Show(func() bool {
+			f, ok := c.railSlotFolder(slotIdx, false)
+			return ok && f.LaunchCount > 0
+		}, func() {
+			f, _ := c.railSlotFolder(slotIdx, false)
+			ui.Box().Style(
+				s.Position(s.Absolute),
+				s.Right(-4),
+				s.Bottom(-4),
+				s.MinWidth(U14),
+				s.Height(U14),
+				s.Padding(0, 3),
+				s.Radius(PillRadius),
+				s.Background(ColSurfaceElev),
+				s.BorderWidth(2),
+				s.BorderColor(ColInputBorder),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+			).Children(func() {
+				ui.Text(fmt.Sprintf("%d", f.LaunchCount)).Style(
+					s.FontSize(10),
+					s.FontWeight(s.Semibold),
+					s.TextColor(ColTextPrimary),
+					s.NoWrap(true),
+				)
+			})
+		})
+	})
+}
+
 func (c *Controller) buildRail() {
 	railWidth := func() s.Length {
 		if c.railExpanded.Get() {
@@ -29,7 +105,7 @@ func (c *Controller) buildRail() {
 		s.Background(ColRailBg),
 		s.BorderWidth(0, 1, 0, 0),
 		s.BorderColor(ColRailDivider),
-		ui.Animate(&ui.Transition{Animation: AnimGlide, Size: true}),
+		ui.Animate(&ui.Transition{Animation: AnimRail, Size: true}),
 	).Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill),
@@ -101,10 +177,10 @@ func (c *Controller) buildRail() {
 				cur := c.railPage.Peek()
 				if ev.DY > 0 && cur < totalPages-1 {
 					c.railWheelAt = now
-					c.railPage.Set(cur + 1)
+					c.setRailPage(cur + 1)
 				} else if ev.DY < 0 && cur > 0 {
 					c.railWheelAt = now
-					c.railPage.Set(cur - 1)
+					c.setRailPage(cur - 1)
 				}
 				return true
 			}).Children(func() {
@@ -130,10 +206,12 @@ func (c *Controller) buildRail() {
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(ColSurfaceHover)),
+						s.Hover(s.Background(ColSurfaceHover), s.Scale(1.1)),
+						s.Pressed(s.Scale(0.9)),
+						ui.Animate(&ui.Transition{Animation: AnimPop, Pose: true, Colors: true}),
 					).OnClick(func() {
 						if rp := c.railPage.Peek(); rp > 0 {
-							c.railPage.Set(rp - 1)
+							c.setRailPage(rp - 1)
 						}
 					}).Children(func() {
 						ui.Icon(IconChevronUp).Style(
@@ -157,11 +235,13 @@ func (c *Controller) buildRail() {
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(ColSurfaceHover)),
+						s.Hover(s.Background(ColSurfaceHover), s.Scale(1.1)),
+						s.Pressed(s.Scale(0.9)),
+						ui.Animate(&ui.Transition{Animation: AnimPop, Pose: true, Colors: true}),
 					).OnClick(func() {
 						total := max(1, (len(c.snapshot.Peek().Folders)+railFoldersPerPage-1)/railFoldersPerPage)
 						if rp := c.railPage.Peek(); rp < total-1 {
-							c.railPage.Set(rp + 1)
+							c.setRailPage(rp + 1)
 						}
 					}).Children(func() {
 						ui.Icon(IconChevronDown).Style(
@@ -224,7 +304,7 @@ func (c *Controller) railActivePillLayer(isActive func() bool) {
 			s.Background(ColRailActiveBg),
 			s.Shadow(s.BoxShadow{Y: U2, Blur: U10, Color: ColRailShadow}),
 			ui.Animate(&ui.Transition{
-				Animation: AnimGlide,
+				Animation: AnimRail,
 				Match:     railActivePillKey{},
 				Position:  true,
 				Size:      true,
@@ -259,7 +339,8 @@ func (c *Controller) buildRailHomeButton() {
 	}).Children(func() {
 		c.railActivePillLayer(isActive)
 		ui.Show(c.railExpanded, func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(U10), s.Width(s.Fill), s.Padding(U2, U4)).Children(func() {
+			attrs := append([]s.Attr{s.Align(s.Center), s.Gap(U10), s.Width(s.Fill), s.Padding(U2, U4)}, railRevealAttrs(0)...)
+			ui.Row().Style(attrs...).Children(func() {
 				ui.Image(func() ui.ImageSource { return MagnetHomeSVG(c.isDark()) }).Style(s.Size(U30), s.NoShrink(true))
 				ui.Text(func() string { return c.t("全部桌面") }).Style(
 					s.Grow(1),
@@ -331,7 +412,7 @@ func (c *Controller) buildRailFolderSlot(slotIdx int) {
 			s.Padding(U4, U6),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(ColSurfaceHover)),
-			ui.Animate(&ui.Transition{Animation: AnimSnap, Colors: true}),
+			ui.Animate(&ui.Transition{Animation: AnimFast, Colors: true}),
 		).OnHover(func(in bool) {
 			if in && !c.railExpanded.Peek() {
 				folder, ok := c.railSlotFolder(slotIdx, true)
@@ -368,46 +449,67 @@ func (c *Controller) buildRailFolderSlot(slotIdx int) {
 			}
 		}).Children(func() {
 			c.railActivePillLayer(isActive)
-			ui.Show(c.railExpanded, func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(U10), s.Width(s.Fill), s.Padding(U2, U4)).Children(func() {
-					ui.Image(func() ui.ImageSource {
-						f, _ := c.railSlotFolder(slotIdx, false)
-						return FolderMagnetSVG(f.Color, f.DarkColor, f.Stamp, f.Badge, c.isDark())
-					}).Style(s.Size(U30), s.NoShrink(true))
-					ui.Text(func() string {
-						f, _ := c.railSlotFolder(slotIdx, false)
-						return f.Name
-					}).Style(
-						s.Grow(1),
-						s.FontSize(FsUI),
-						s.FontWeight(s.Medium),
-						s.TextColor(ColTextPrimary),
-						s.SingleLine(true),
-					)
-					ui.Text(func() string {
-						f, _ := c.railSlotFolder(slotIdx, false)
-						return fmt.Sprintf("%d", f.ItemCount)
-					}).Style(
-						s.FontSize(FsCaption),
-						s.TextColor(ColTextMuted),
-					)
-				})
-			}, func() {
-				ui.Column().Style(s.Align(s.Center), s.Gap(U2), s.Width(s.Fill)).Children(func() {
-					ui.Image(func() ui.ImageSource {
-						f, _ := c.railSlotFolder(slotIdx, false)
-						return FolderMagnetSVG(f.Color, f.DarkColor, f.Stamp, f.Badge, c.isDark())
-					}).Style(s.Size(U30))
-					ui.Text(func() string {
-						f, _ := c.railSlotFolder(slotIdx, false)
-						return f.Name
-					}).Style(
-						s.FontSize(FsCaption),
-						s.FontWeight(s.Medium),
-						s.TextColor(ColTextSecondary),
-						s.SingleLine(true),
-						s.TextAlign(s.Center),
-					)
+			// Page flip slide-in: each slot's content glides from ±16px with opacity .25 -> 1
+			// over 280ms --spring-rail, keyed on railSlideSeq so live snapshots keep position.
+			ui.For(c.railSlideFrames, func(f railSlideFrame) uint64 { return f.Seq }, func(f railSlideFrame) {
+				enterY := float32(f.Dir) * 16
+				enterOp := float32(0.25)
+				if f.Seq == 0 {
+					enterY = 0
+					enterOp = 1
+				}
+				ui.Box().Style(
+					s.Width(s.Fill),
+					s.Enter(s.Opacity(enterOp), s.Y(enterY)),
+					ui.Animate(&ui.Transition{
+						Animation:    AnimRailPage,
+						Pose:         true,
+						Opacity:      true,
+						ExitDuration: -1,
+					}),
+				).Children(func() {
+					ui.Show(c.railExpanded, func() {
+						attrs := append([]s.Attr{
+							s.Align(s.Center),
+							s.Gap(U10),
+							s.Width(s.Fill),
+							s.Padding(U2, U4),
+						}, railRevealAttrs(slotIdx+1)...)
+						ui.Row().Style(attrs...).Children(func() {
+							c.railFolderIcon(slotIdx)
+							ui.Text(func() string {
+								f, _ := c.railSlotFolder(slotIdx, false)
+								return f.Name
+							}).Style(
+								s.Grow(1),
+								s.FontSize(FsUI),
+								s.FontWeight(s.Medium),
+								s.TextColor(ColTextPrimary),
+								s.SingleLine(true),
+							)
+							ui.Text(func() string {
+								f, _ := c.railSlotFolder(slotIdx, false)
+								return fmt.Sprintf("%d", f.ItemCount)
+							}).Style(
+								s.FontSize(FsCaption),
+								s.TextColor(ColTextMuted),
+							)
+						})
+					}, func() {
+						ui.Column().Style(s.Align(s.Center), s.Gap(U2), s.Width(s.Fill)).Children(func() {
+							c.railFolderIcon(slotIdx)
+							ui.Text(func() string {
+								f, _ := c.railSlotFolder(slotIdx, false)
+								return f.Name
+							}).Style(
+								s.FontSize(FsCaption),
+								s.FontWeight(s.Medium),
+								s.TextColor(ColTextSecondary),
+								s.SingleLine(true),
+								s.TextAlign(s.Center),
+							)
+						})
+					})
 				})
 			})
 		})
@@ -424,6 +526,11 @@ func (c *Controller) buildSystemDockButton(kind, labelZh string, dockIdx int) {
 		s.Pressed(s.Scale(0.97)),
 		ui.Animate(&ui.Transition{Animation: AnimSnap}),
 	).OnHover(func(in bool) {
+		if in {
+			c.railHover.Set(kind)
+		} else if c.railHover.Peek() == kind {
+			c.railHover.Set("")
+		}
 		if in && !c.railExpanded.Peek() {
 			meta := c.tPeek("系统工具")
 			if kind == "explorer" {
@@ -457,7 +564,7 @@ func (c *Controller) buildSystemDockButton(kind, labelZh string, dockIdx int) {
 			})
 		}
 	}).Children(func() {
-		ui.Row().Style(
+		rowAttrs := []s.Attr{
 			s.Align(s.Center),
 			s.Gap(U10),
 			s.Justify(func() s.Alignment {
@@ -468,7 +575,9 @@ func (c *Controller) buildSystemDockButton(kind, labelZh string, dockIdx int) {
 			}),
 			s.Width(s.Fill),
 			s.Padding(U2, U4),
-		).Children(func() {
+		}
+		rowAttrs = append(rowAttrs, railRevealAttrs(1+dockIdx)...)
+		ui.Row().Style(rowAttrs...).Children(func() {
 			// Layered 3D system dock icon with Kubai/DeskMagnet hover micro-animations
 			ui.Box().Style(
 				s.Size(U26),
@@ -479,15 +588,38 @@ func (c *Controller) buildSystemDockButton(kind, labelZh string, dockIdx int) {
 				switch kind {
 				case "pc":
 					ui.Image(func() ui.ImageSource { return MagnetPCBaseSVG(c.isDark()) }).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Size(U26))
-					ui.Image(magnetPCDotOverlay).Style(
-						s.Position(s.Absolute),
-						s.Top(0),
-						s.Left(0),
-						s.Size(U26),
-						s.Origin(0.68, 0.48),
-						s.GroupHover(s.Scale(1.38), s.Opacity(0.5)),
-						ui.Animate(&ui.Transition{Animation: AnimKubai, Pose: true, Opacity: true}),
-					)
+					ui.Show(func() bool { return c.railHover.Get() == "pc" }, func() {
+						// pcPulse 1.1s: scale 1 -> .75 -> 1 while opacity 1 -> .35 -> 1
+						sc := ui.Keyframes([]ui.Keyframe{
+							{At: 0, Value: 1},
+							{At: 550 * time.Millisecond, Value: 0.75, Ease: ui.EaseInOut},
+							{At: 1100 * time.Millisecond, Value: 1, Ease: ui.EaseInOut},
+						}, ui.KeyframeOptions{Repeat: ui.RepeatForever, NonMotion: true})
+						op := ui.Keyframes([]ui.Keyframe{
+							{At: 0, Value: 1},
+							{At: 550 * time.Millisecond, Value: 0.35, Ease: ui.EaseInOut},
+							{At: 1100 * time.Millisecond, Value: 1, Ease: ui.EaseInOut},
+						}, ui.KeyframeOptions{Repeat: ui.RepeatForever, NonMotion: true})
+						ui.Image(magnetPCDotOverlay).Style(
+							s.Position(s.Absolute),
+							s.Top(0),
+							s.Left(0),
+							s.Size(U26),
+							s.Origin(0.68, 0.48),
+							ui.LivePose(ui.AnimatedPose{Scale: sc}),
+							ui.LiveOpacity(op),
+						)
+					}, func() {
+						ui.Image(magnetPCDotOverlay).Style(
+							s.Position(s.Absolute),
+							s.Top(0),
+							s.Left(0),
+							s.Size(U26),
+							s.Origin(0.68, 0.48),
+							s.GroupHover(s.Scale(1.38), s.Opacity(0.5)),
+							ui.Animate(&ui.Transition{Animation: AnimKubai, Pose: true, Opacity: true}),
+						)
+					})
 				case "explorer":
 					ui.Image(func() ui.ImageSource { return MagnetExplorerBaseSVG(c.isDark()) }).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Size(U26))
 					ui.Image(magnetExplorerFlapOverlay).Style(
@@ -563,7 +695,7 @@ func (c *Controller) buildRailSettingsButton() {
 			}),
 			s.Width(s.Fill),
 			s.Padding(U2, U4),
-		).Children(func() {
+		).Style(railRevealAttrs(4)...).Children(func() {
 			ui.Box().Style(s.Size(U26), s.NoShrink(true)).Children(func() {
 				ui.Image(func() ui.ImageSource { return MagnetSettingsBaseSVG(c.isDark()) }).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Size(U26))
 				ui.Image(magnetSettingsRotor).Style(
@@ -598,13 +730,13 @@ func (c *Controller) buildRailTooltipOverlay() {
 			s.Position(s.Absolute),
 			s.Left(U76+U16),
 			s.Top(func() s.Length { return s.Px(c.railTooltip.Get().AnchorY) }),
-			s.Padding(U6, U12),
+			s.Padding(U8, U14),
 			s.Gap(U2),
-			s.Radius(U10),
+			s.Radius(PillRadius),
 			s.Background(ColTooltipBg),
-			s.Shadow(s.BoxShadow{Y: U4, Blur: U16, Color: ColPopoverShadow}),
-			ui.Animate(&ui.Transition{Animation: AnimFast, Opacity: true, Pose: true}),
-			s.Enter(s.Opacity(0), s.X(-U6), s.Scale(0.96)),
+			s.Shadow(s.BoxShadow{Y: U8, Blur: U20, Color: s.RGBA(0, 0, 0, 0.18)}),
+			ui.Animate(&ui.Transition{Animation: AnimTooltip, Opacity: true, Pose: true, ExitDuration: 120 * time.Millisecond, ExitEase: ui.EaseOut, ExitDelay: -1}),
+			s.Enter(s.Opacity(0), s.X(-U6), s.Scale(0.92)),
 			s.Exit(s.Opacity(0)),
 		).Children(func() {
 			ui.Text(func() string { return c.railTooltip.Get().Title }).Style(

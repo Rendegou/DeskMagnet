@@ -8,6 +8,29 @@ import (
 	"testing"
 )
 
+func TestRenameFileNeverOverwrites(t *testing.T) {
+	d := t.TempDir()
+	p := filepath.Join(d, "a.txt")
+	target := filepath.Join(d, "b.txt")
+	for _, v := range []string{p, target} {
+		if e := os.WriteFile(v, []byte(v), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if _, e := RenameItem(p, "b.txt"); !errors.Is(e, ErrFolderAlreadyExists) {
+		t.Fatal(e)
+	}
+	if b, e := os.ReadFile(target); e != nil || string(b) != target {
+		t.Fatal(e)
+	}
+	if _, e := RenameFolder(p, "other"); !errors.Is(e, ErrNotAFolder) {
+		t.Fatal(e)
+	}
+	if _, e := RenameItem(p, "A.txt"); e != nil {
+		t.Fatal(e)
+	}
+}
+
 func TestValidateFolderName(t *testing.T) {
 	valid := []string{"新名称", "CCNA6 实验", "notes.v2", "com10"}
 	for _, name := range valid {

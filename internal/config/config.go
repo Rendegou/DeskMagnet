@@ -36,12 +36,13 @@ const (
 
 // DesktopTag represents a user-customizable desktop group pill in the top tag bar.
 type DesktopTag struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	ColorKey string `json:"colorKey"`
-	Color    string `json:"color"`
-	Dark     string `json:"dark"`
-	Builtin  bool   `json:"builtin,omitempty"`
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	ColorKey string    `json:"colorKey"`
+	Color    string    `json:"color"`
+	Dark     string    `json:"dark"`
+	Rule     SmartRule `json:"rule,omitzero"`
+	Builtin  bool      `json:"builtin,omitempty"`
 }
 
 // DefaultDesktopTags returns DeskMagnet's 4 built-in desktop group tags.
@@ -58,6 +59,7 @@ func DefaultDesktopTags() []DesktopTag {
 // Everything is persisted under %AppData%\DeskMagnet\settings.json so the user's
 // real Windows Desktop directory is never modified.
 type Settings struct {
+	DisableHistory       bool         `json:"disableHistory"`
 	Language             string       `json:"language"`
 	AutoCheck            bool         `json:"autoCheck"`
 	Hotkey               string       `json:"hotkey"`
@@ -274,8 +276,10 @@ func (s *Store) Settings() Settings {
 func (s *Store) SaveSettings(next Settings) error {
 	next = normalizeSettings(next)
 	s.mu.Lock()
-	s.settings = next
 	err := writeAtomicJSON(s.settingsPath, next)
+	if err == nil {
+		s.settings = next
+	}
 	s.mu.Unlock()
 	return err
 }
@@ -318,6 +322,10 @@ func (s *Store) Meta() Meta {
 // RecordLaunch increments frecency stats for an item or folder.
 func (s *Store) RecordLaunch(id string) error {
 	s.mu.Lock()
+	if s.settings.DisableHistory {
+		s.mu.Unlock()
+		return nil
+	}
 	s.meta.LaunchCounts[id]++
 	s.meta.LastLaunched[id] = time.Now().Unix()
 	err := writeAtomicJSON(s.metaPath, s.meta)
@@ -343,14 +351,8 @@ func (s *Store) TogglePin(id string) (bool, error) {
 
 // SetCategory overrides the category of a desktop item (empty resets to auto).
 func (s *Store) SetCategory(id, cat string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cat == "" || cat == "auto" {
-		delete(s.meta.CategoryOverrides, id)
-	} else {
-		s.meta.CategoryOverrides[id] = cat
-	}
-	return writeAtomicJSON(s.metaPath, s.meta)
+	_, err := s.ApplyCategories(Categories{id: cat}, nil)
+	return err
 }
 
 // SetFolderColor assigns a custom color palette key to a desktop folder.
@@ -546,4 +548,17 @@ func writeAtomicJSON(path string, v any) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+func (s *Store) ClearHistory() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.meta
+	m.LaunchCounts = map[string]int{}
+	m.LastLaunched = map[string]int64{}
+	if e := writeAtomicJSON(s.metaPath, m); e != nil {
+		return e
+	}
+	s.meta = m
+	return nil
 }

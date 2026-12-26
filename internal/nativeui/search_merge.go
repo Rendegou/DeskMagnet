@@ -21,18 +21,8 @@ const (
 // DriveResultLimit caps per-query disk results returned from mmap drive index.
 const DriveResultLimit = 200
 
-var appExtensions = map[string]bool{
-	"EXE":       true,
-	"LNK":       true,
-	"MSI":       true,
-	"COM":       true,
-	"MSIX":      true,
-	"APPX":      true,
-	"APPREF-MS": true,
-}
-
 func isAppExtension(ext string) bool {
-	return appExtensions[strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(ext), "."))]
+	return driveindex.IsAppExtension([]byte(strings.TrimPrefix(strings.TrimSpace(ext), ".")))
 }
 
 // ReadyDriveLetters returns sorted drive letters whose mmap index is enabled and ready.
@@ -238,6 +228,9 @@ func driveItemToSearchResult(d driveindex.DriveSearchItem) search.SearchResult {
 		}
 	}
 	kind := desktop.KindFile
+	if !d.IsDir && isAppExtension(d.Ext) {
+		kind = desktop.KindApp
+	}
 	folderColor, folderDark, folderStamp := "", "", ""
 	if d.IsDir {
 		kind = desktop.KindFolder
@@ -245,15 +238,18 @@ func driveItemToSearchResult(d driveindex.DriveSearchItem) search.SearchResult {
 		folderDark = "#2563EB"
 		folderStamp = "doc"
 	}
+	if !d.SizeKnown {
+		d.Size = -1
+	}
 	return search.SearchResult{
 		DesktopItem: desktop.DesktopItem{
-			ID:           d.ID,
-			Name:         d.Name,
-			RawName:      d.Name,
-			Path:         d.Path,
-			Kind:         kind,
-			Ext:          d.Ext,
-			Category:     "disk",
+			ID:      d.ID,
+			Name:    d.Name,
+			RawName: d.Name,
+			Path:    d.Path,
+			Kind:    kind,
+			Ext:     d.Ext,
+			Size:    d.Size, ModTime: d.Modified, Category: "disk",
 			BadgeColor:   d.BadgeColor,
 			FolderColor:  folderColor,
 			FolderDark:   folderDark,

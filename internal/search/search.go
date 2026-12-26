@@ -67,6 +67,9 @@ type Engine struct {
 	allSearchAll []indexedEntry // top items + folders + folder children for global query
 }
 
+// IndexedView includes folders and direct children for filter-only searches.
+const IndexedView = "__indexed__"
+
 // NewEngine creates an empty search engine.
 func NewEngine() *Engine {
 	return &Engine{
@@ -88,14 +91,38 @@ var pinyinArgs = func() pinyin.Args {
 
 // Rebuild indexes a fresh Desktop snapshot in a single linear pass.
 func (e *Engine) Rebuild(snap desktop.Snapshot) {
+	// Reuse immutable token slices across metadata updates and watcher refreshes.
+	e.mu.RLock()
+	previous := e.allSearchAll
+	e.mu.RUnlock()
+	byID := make(map[string]*indexedEntry, len(previous))
+	for i := range previous {
+		byID[previous[i].item.ID] = &previous[i]
+	}
+	index := func(it desktop.DesktopItem, child bool) indexedEntry {
+		if old := byID[it.ID]; old != nil {
+			a := &old.item
+			if a.Name == it.Name && a.TargetPath == it.TargetPath && a.Description == it.Description && a.Ext == it.Ext && a.ParentFolder == it.ParentFolder {
+				copy := *old
+				copy.item = it
+				copy.isChildFile = child
+				return copy
+			}
+		}
+		return buildIndex(it, child)
+	}
 	top := make([]indexedEntry, 0, len(snap.Items))
 	for _, it := range snap.Items {
-		top = append(top, buildIndex(it, false))
+		top = append(top, index(it, false))
 	}
 
 	folders := make([]indexedEntry, 0, len(snap.Folders))
 	byFolder := make(map[string][]indexedEntry, len(snap.Folders))
-	all := make([]indexedEntry, 0, len(snap.Items)+len(snap.Folders)*4)
+	count := len(snap.Items) + len(snap.Folders)
+	for _, f := range snap.Folders {
+		count += len(f.Files)
+	}
+	all := make([]indexedEntry, 0, count)
 	all = append(all, top...)
 
 	for _, f := range snap.Folders {
@@ -120,13 +147,13 @@ func (e *Engine) Rebuild(snap desktop.Snapshot) {
 			ModTime:      f.ModTime,
 			IsNew:        f.IsNew,
 		}
-		fi := buildIndex(fItem, false)
+		fi := index(fItem, false)
 		folders = append(folders, fi)
 		all = append(all, fi)
 
 		kids := make([]indexedEntry, 0, len(f.Files))
 		for _, child := range f.Files {
-			ci := buildIndex(child, true)
+			ci := index(child, true)
 			kids = append(kids, ci)
 			all = append(all, ci)
 		}
@@ -189,16 +216,16 @@ func buildIndex(item desktop.DesktopItem, isChild bool) indexedEntry {
 		pinyinInitials:      pyInit,
 		pinyinInitialsRunes: []rune(pyInit),
 		acronym:             acronym,
-		targetStem:      targetStem,
-		descLower:       descLower,
-		descSyllables:   descSyls,
-		descInitials:    descInit,
-		aliases:         aliases,
-		extLower:        strings.ToLower(item.Ext),
-		parentLower:     parentLower,
-		parentSyllables: parentSyls,
-		parentInitials:  parentInit,
-		isChildFile:     isChild,
+		targetStem:          targetStem,
+		descLower:           descLower,
+		descSyllables:       descSyls,
+		descInitials:        descInit,
+		aliases:             aliases,
+		extLower:            strings.ToLower(item.Ext),
+		parentLower:         parentLower,
+		parentSyllables:     parentSyls,
+		parentInitials:      parentInit,
+		isChildFile:         isChild,
 	}
 }
 
@@ -312,8 +339,8 @@ func (e *Engine) Query(view, category, rawQuery string) SearchResponse {
 
 	e.mu.RLock()
 	var pool []indexedEntry
-	if view == "all" {
-		if q != "" {
+	if view == "all" || view == IndexedView {
+		if q != "" || view == IndexedView {
 			// When actively typing a query on "all", search apps, files, folders, AND folder children!
 			pool = e.allSearchAll
 		} else if category == "folder" {
@@ -350,11 +377,17 @@ func (e *Engine) Query(view, category, rawQuery string) SearchResponse {
 			}
 		}
 	}
-	results := make([]SearchResult, 0, len(pool))
+	capacity := len(pool)
+	if len(tokens) > 0 {
+		capacity = 0
+	}
+	results := make([]SearchResult, 0, capacity)
+	type match struct{ index, score, from, to int }
+	var hits []match
 
 	for i := range pool {
 		entry := &pool[i]
-		if view == "all" && category != "all" {
+		if (view == "all" || view == IndexedView) && category != "all" {
 			if category == "folder" {
 				if entry.item.Kind != desktop.KindFolder {
 					continue
@@ -399,21 +432,20 @@ func (e *Engine) Query(view, category, rawQuery string) SearchResponse {
 			totalScore -= 45
 		}
 
-		results = append(results, SearchResult{
-			DesktopItem:   entry.item,
-			Score:         totalScore,
-			HighlightFrom: hlFrom,
-			HighlightTo:   hlTo,
-		})
+		hits = append(hits, match{i, totalScore, hlFrom, hlTo})
 	}
 
 	if len(tokens) > 0 {
-		slices.SortStableFunc(results, func(a, b SearchResult) int {
-			if c := cmp.Compare(b.Score, a.Score); c != 0 {
+		slices.SortStableFunc(hits, func(a, b match) int {
+			if c := cmp.Compare(b.score, a.score); c != 0 {
 				return c
 			}
-			return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+			return cmp.Compare(pool[a.index].nameLower, pool[b.index].nameLower)
 		})
+		results = make([]SearchResult, len(hits))
+		for i, h := range hits {
+			results[i] = SearchResult{DesktopItem: pool[h.index].item, Score: h.score, HighlightFrom: h.from, HighlightTo: h.to}
+		}
 	}
 
 	return SearchResponse{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -13,13 +14,24 @@ import (
 	"deskmagnet/internal/search"
 )
 
+type organizeCall struct {
+	ID     string
+	Cat    string
+	Pinned bool
+}
+
 type stubBackend struct {
-	snap            desktop.Snapshot
-	cfg             config.Settings
-	drives          []driveindex.DriveStatus
-	eng             *search.Engine
-	styleCalls      int
-	driveSetCalls   int
+	snap           desktop.Snapshot
+	cfg            config.Settings
+	drives         []driveindex.DriveStatus
+	eng            *search.Engine
+	styleCalls     int
+	driveSetCalls  int
+	organizeCalls  []organizeCall
+	dismissCalls   [][]string
+	dismissCount   int
+	recordingCalls []bool
+	visitCalls     []string
 }
 
 func newStubBackend() *stubBackend {
@@ -57,10 +69,14 @@ func (s *stubBackend) Bootstrap() BootstrapState {
 		Drives:     s.drives,
 	}
 }
-func (s *stubBackend) Refresh() (desktop.Snapshot, error)                                    { return s.snap, nil }
-func (s *stubBackend) Search(view, category, query string) search.SearchResponse             { return s.eng.Query(view, category, query) }
-func (s *stubBackend) SearchDrives(string, int, bool) driveindex.DriveSearchResponse         { return driveindex.DriveSearchResponse{} }
-func (s *stubBackend) GetDriveStatuses() []driveindex.DriveStatus                            { return s.drives }
+func (s *stubBackend) Refresh() (desktop.Snapshot, error) { return s.snap, nil }
+func (s *stubBackend) Search(view, category, query string) search.SearchResponse {
+	return s.eng.Query(view, category, query)
+}
+func (s *stubBackend) SearchDrives(string, int, bool, string) driveindex.DriveSearchResponse {
+	return driveindex.DriveSearchResponse{}
+}
+func (s *stubBackend) GetDriveStatuses() []driveindex.DriveStatus { return s.drives }
 func (s *stubBackend) SetDriveEnabled(letter string, enabled bool) ([]driveindex.DriveStatus, error) {
 	s.driveSetCalls++
 	for i := range s.drives {
@@ -70,43 +86,57 @@ func (s *stubBackend) SetDriveEnabled(letter string, enabled bool) ([]driveindex
 	}
 	return s.drives, nil
 }
-func (s *stubBackend) RebuildDriveIndex(string)                                              {}
-func (s *stubBackend) ListDirectory(p string) (desktop.DirectoryListing, error)              { return desktop.DirectoryListing{Path: p, Name: "Study"}, nil }
-func (s *stubBackend) RenameFolder(p, n string) (string, error)                              { return p, nil }
-func (s *stubBackend) LaunchItem(string) error                                               { return nil }
-func (s *stubBackend) OpenFolderInExplorer(string) error                                     { return nil }
-func (s *stubBackend) OpenPath(string) error                                                 { return nil }
-func (s *stubBackend) RevealItem(string) error                                               { return nil }
-func (s *stubBackend) RevealPath(string) error                                               { return nil }
-func (s *stubBackend) CopyPath(string) error                                                 { return nil }
-func (s *stubBackend) CopyRawPath(string) error                                              { return nil }
-func (s *stubBackend) TrashItem(string) (bool, error)                                        { return false, nil }
-func (s *stubBackend) OpenSystem(string) error                                               { return nil }
-func (s *stubBackend) RunSystemAction(string) error                                          { return nil }
-func (s *stubBackend) GetRecycleBinInfo() desktop.RecycleBinInfo                             { return desktop.RecycleBinInfo{} }
-func (s *stubBackend) EmptyRecycleBin() (bool, error)                                        { return false, nil }
-func (s *stubBackend) HidePanel()                                                            {}
-func (s *stubBackend) ResetPosition()                                                        {}
+func (s *stubBackend) RebuildDriveIndex(string) {}
+func (s *stubBackend) ListDirectory(p string) (desktop.DirectoryListing, error) {
+	return desktop.DirectoryListing{Path: p, Name: "Study"}, nil
+}
+func (s *stubBackend) RenameFolder(p, n string) (string, error)  { return p, nil }
+func (s *stubBackend) LaunchItem(string) error                   { return nil }
+func (s *stubBackend) OpenFolderInExplorer(string) error         { return nil }
+func (s *stubBackend) OpenPath(string) error                     { return nil }
+func (s *stubBackend) RevealItem(string) error                   { return nil }
+func (s *stubBackend) RevealPath(string) error                   { return nil }
+func (s *stubBackend) CopyPath(string) error                     { return nil }
+func (s *stubBackend) CopyRawPath(string) error                  { return nil }
+func (s *stubBackend) TrashItem(string) (bool, error)            { return false, nil }
+func (s *stubBackend) OpenSystem(string) error                   { return nil }
+func (s *stubBackend) RunSystemAction(string) error              { return nil }
+func (s *stubBackend) GetRecycleBinInfo() desktop.RecycleBinInfo { return desktop.RecycleBinInfo{} }
+func (s *stubBackend) EmptyRecycleBin() (bool, error)            { return false, nil }
+func (s *stubBackend) HidePanel()                                {}
+func (s *stubBackend) ResetPosition()                            {}
 func (s *stubBackend) UpdateSettings(next config.Settings) (SettingsResult, error) {
 	s.cfg = next
 	return SettingsResult{Settings: next, Theme: ThemeState{Mode: next.Theme, Resolved: "dark"}, HotkeyActive: true}, nil
 }
-func (s *stubBackend) SetHotkeyRecording(bool)                                               {}
-func (s *stubBackend) SetRailExpanded(bool) error                                            { return nil }
-func (s *stubBackend) DismissNewItems([]string) error                                        { return nil }
-func (s *stubBackend) OrganizeNewItem(string, string, bool) error                            { return nil }
-func (s *stubBackend) VisitFolder(string) error                                              { return nil }
-func (s *stubBackend) SetFolderStyle(string, string, string) error                           { s.styleCalls++; return nil }
-func (s *stubBackend) TogglePin(string) (bool, error)                                        { return true, nil }
-func (s *stubBackend) SetItemCategory(string, string) error                                  { return nil }
+func (s *stubBackend) SetHotkeyRecording(on bool) {
+	s.recordingCalls = append(s.recordingCalls, on)
+}
+func (s *stubBackend) SetRailExpanded(bool) error { return nil }
+func (s *stubBackend) DismissNewItems(ids []string) error {
+	s.dismissCalls = append(s.dismissCalls, ids)
+	s.dismissCount++
+	return nil
+}
+func (s *stubBackend) OrganizeNewItem(id, cat string, pinned bool) error {
+	s.organizeCalls = append(s.organizeCalls, organizeCall{ID: id, Cat: cat, Pinned: pinned})
+	return nil
+}
+func (s *stubBackend) VisitFolder(id string) error {
+	s.visitCalls = append(s.visitCalls, id)
+	return nil
+}
+func (s *stubBackend) SetFolderStyle(string, string, string) error { s.styleCalls++; return nil }
+func (s *stubBackend) TogglePin(string) (bool, error)              { return true, nil }
+func (s *stubBackend) SetItemCategory(string, string) error        { return nil }
 func (s *stubBackend) GetIconPNG(context.Context, string, string, string, string) ([]byte, error) {
 	return nil, nil
 }
-func (s *stubBackend) CheckUpdate() (UpdateInfo, error)        { return UpdateInfo{}, nil }
-func (s *stubBackend) DownloadUpdate(string) error             { return nil }
-func (s *stubBackend) UpdateProgress() UpdateProgress          { return UpdateProgress{} }
-func (s *stubBackend) InstallUpdate() error                    { return nil }
-func (s *stubBackend) Quit()                                   {}
+func (s *stubBackend) CheckUpdate() (UpdateInfo, error) { return UpdateInfo{}, nil }
+func (s *stubBackend) DownloadUpdate(string) error      { return nil }
+func (s *stubBackend) UpdateProgress() UpdateProgress   { return UpdateProgress{} }
+func (s *stubBackend) InstallUpdate() error             { return nil }
+func (s *stubBackend) Quit()                            {}
 
 func TestNativeGPUViewNavigationAndSettings(t *testing.T) {
 	sb := newStubBackend()
@@ -228,6 +258,9 @@ func TestTagDragReorder(t *testing.T) {
 	ctrl.OnVisibility(true)
 	tt.Frame()
 
+	// Let the island open animation settle before measuring window-space bounds.
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
 	devBox, ok := tt.Find("开发")
 	if !ok {
 		t.Fatal("expected 开发 tag pill bounds")
@@ -237,6 +270,7 @@ func TestTagDragReorder(t *testing.T) {
 		t.Fatal("expected 游戏 tag pill bounds")
 	}
 
+	t.Logf("devBox=%+v gameBox=%+v devPill=%+v gamePill=%+v", devBox, gameBox, ctrl.tagPillEls["dev"].LayoutBounds(), ctrl.tagPillEls["game"].LayoutBounds())
 	from := ui.Point{X: devBox.X + devBox.W/2, Y: devBox.Y + devBox.H/2}
 	// Drag past 游戏's horizontal center so magnet drag (02) inserts 开发 after 游戏.
 	to := ui.Point{X: gameBox.X + gameBox.W - 2, Y: gameBox.Y + gameBox.H/2}
@@ -382,4 +416,12 @@ func TestPageSlideAndTagFlipTransitions(t *testing.T) {
 	if !tt.HasText("App-00") || !tt.HasText("App-03") {
 		t.Fatalf("expected dev tiles visible after FLIP tag switch")
 	}
+}
+
+func (s *stubBackend) ApplyCategories(changes, expected config.Categories) (config.Categories, error) {
+	previous := config.Categories{}
+	for id := range changes {
+		previous[id] = ""
+	}
+	return previous, nil
 }

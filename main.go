@@ -89,6 +89,7 @@ type DeskApp struct {
 	trayMnu *mygo.Menu
 	hk      *hotkey.Manager
 
+	refreshMu   sync.Mutex
 	snapMu      sync.RWMutex
 	snapshot    desktop.Snapshot
 	itemByID    map[string]desktop.DesktopItem
@@ -154,11 +155,11 @@ func (s *DeskService) RebuildDriveIndex(letter string) {
 	}
 }
 
-func (s *DeskService) SearchDrives(query string, limit int, enrich bool) driveindex.DriveSearchResponse {
+func (s *DeskService) SearchDrives(query string, limit int, enrich bool, kind string) driveindex.DriveSearchResponse {
 	if s.app.drives == nil {
 		return driveindex.DriveSearchResponse{Items: []driveindex.DriveSearchItem{}, Query: query}
 	}
-	return s.app.drives.Search(query, limit, enrich)
+	return s.app.drives.Search(query, limit, enrich, kind)
 }
 
 func (s *DeskService) ListDirectory(path string) (desktop.DirectoryListing, error) {
@@ -312,32 +313,32 @@ func (s *DeskService) DismissNewItems(ids []string) error {
 	if err := s.app.store.DismissNew(ids); err != nil {
 		return err
 	}
-	_, err := s.app.rescanAndBroadcast(true)
-	return err
+	s.app.refreshMetadata()
+	return nil
 }
 
 func (s *DeskService) OrganizeNewItem(id, category string, pin bool) error {
 	if err := s.app.store.OrganizeItem(id, category, pin); err != nil {
 		return err
 	}
-	_, err := s.app.rescanAndBroadcast(true)
-	return err
+	s.app.refreshMetadata()
+	return nil
 }
 
 func (s *DeskService) VisitFolder(id string) error {
 	if err := s.app.store.RecordLaunch(id); err != nil {
 		return err
 	}
-	_, err := s.app.rescanAndBroadcast(true)
-	return err
+	s.app.refreshMetadata()
+	return nil
 }
 
 func (s *DeskService) SetFolderStyle(id, badge, color string) error {
 	if err := s.app.store.SetFolderStyle(id, badge, color); err != nil {
 		return err
 	}
-	_, err := s.app.rescanAndBroadcast(true)
-	return err
+	s.app.refreshMetadata()
+	return nil
 }
 
 func (s *DeskService) TogglePin(id string) (bool, error) {
@@ -345,16 +346,16 @@ func (s *DeskService) TogglePin(id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, err = s.app.rescanAndBroadcast(true)
-	return pinned, err
+	s.app.refreshMetadata()
+	return pinned, nil
 }
 
 func (s *DeskService) SetItemCategory(id, cat string) error {
 	if err := s.app.store.SetCategory(id, cat); err != nil {
 		return err
 	}
-	_, err := s.app.rescanAndBroadcast(true)
-	return err
+	s.app.refreshMetadata()
+	return nil
 }
 
 func (s *DeskService) CopyPath(id string) error {
@@ -412,7 +413,7 @@ func main() {
 		return
 	}
 	mygo.App.SetName("DeskMagnet")
-	mygo.App.SetVersion("1.1.5")
+	mygo.App.SetVersion("1.2.0")
 
 	// Keep Go heap tight; Direct3D 11 GPU native UI needs zero WebView2 flags or child processes.
 	debug.SetGCPercent(25)
@@ -836,7 +837,8 @@ func (a *DeskApp) hidePanelAnimated() {
 	if a.uiCtrl != nil {
 		a.uiCtrl.OnVisibility(false)
 	}
-	a.hideTimer = time.AfterFunc(160*time.Millisecond, func() {
+	// Keep the window alive until the close animation finishes.
+	a.hideTimer = time.AfterFunc(nativeui.AnimIslandClose.Duration, func() {
 		a.visMu.Lock()
 		stillClosed := !a.panelOpen
 		curW := a.win
@@ -849,12 +851,14 @@ func (a *DeskApp) hidePanelAnimated() {
 			}
 		}
 	})
-	a.trimTimer = time.AfterFunc(1200*time.Millisecond, func() {
-		if !a.isPanelOpen() {
+	a.trimTimer = time.AfterFunc(45*time.Second, func() {
+		if !a.isPanelOpen() && a.store.Settings().IdleSuspend {
+			if a.uiCtrl != nil {
+				a.uiCtrl.ClearIconCache()
+			}
 			if a.icons != nil {
 				a.icons.ClearMemCache()
 			}
-			runtime.GC()
 			debug.FreeOSMemory()
 			desktop.TrimProcessMemory()
 		}
@@ -890,14 +894,45 @@ func configureLeanWebView2Env() {
 	_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", flags)
 }
 
-func (a *DeskApp) rescanAndBroadcast(broadcast bool) (desktop.Snapshot, error) {
+func (a *DeskApp) rescanAndBroadcast(broadcast bool, changes ...string) (desktop.Snapshot, error) {
+	a.refreshMu.Lock()
+	defer a.refreshMu.Unlock()
 	cfg := a.store.Settings()
-	snap, idToPath, err := desktop.Scan(a.store, cfg.IncludePublicDesktop)
+	a.snapMu.RLock()
+	prev := a.snapshot
+	a.snapMu.RUnlock()
+	snap, idToPath, err := desktop.ScanChanges(a.store, cfg.IncludePublicDesktop, prev, changes)
 	if err != nil {
 		return desktop.Snapshot{}, err
 	}
 	snap.UpdatedAt = time.Now().UnixMilli()
 
+	a.icons.UpdatePaths(idToPath)
+	a.publishSnapshot(snap)
+
+	// Warm pre-baked desktop icons gently in the background so searching hits 0ms RAM cache
+	if len(changes) == 0 {
+		go a.icons.Prewarm(snap.Items, string(cfg.IconStyle), a.currentThemeState().Resolved, 0)
+	}
+
+	if broadcast && a.uiCtrl != nil {
+		a.uiCtrl.OnSnapshot(snap)
+	}
+	return snap, nil
+}
+func (a *DeskApp) refreshMetadata() {
+	a.refreshMu.Lock()
+	defer a.refreshMu.Unlock()
+	a.snapMu.RLock()
+	snap := a.snapshot
+	a.snapMu.RUnlock()
+	snap = snap.WithMetadata(a.store.Meta())
+	a.publishSnapshot(snap)
+	if a.uiCtrl != nil {
+		a.uiCtrl.OnSnapshot(snap)
+	}
+}
+func (a *DeskApp) publishSnapshot(snap desktop.Snapshot) {
 	itemsMap := make(map[string]desktop.DesktopItem, len(snap.Items)*2)
 	for _, it := range snap.Items {
 		itemsMap[it.ID] = it
@@ -910,7 +945,6 @@ func (a *DeskApp) rescanAndBroadcast(broadcast bool) (desktop.Snapshot, error) {
 		}
 	}
 
-	a.icons.UpdatePaths(idToPath)
 	a.search.Rebuild(snap)
 
 	a.snapMu.Lock()
@@ -918,14 +952,6 @@ func (a *DeskApp) rescanAndBroadcast(broadcast bool) (desktop.Snapshot, error) {
 	a.itemByID = itemsMap
 	a.folderByID = foldersMap
 	a.snapMu.Unlock()
-
-	// Warm pre-baked desktop icons gently in the background so searching hits 0ms RAM cache
-	go a.icons.Prewarm(snap.Items, string(cfg.IconStyle), a.currentThemeState().Resolved, 0)
-
-	if broadcast && a.uiCtrl != nil {
-		a.uiCtrl.OnSnapshot(snap)
-	}
-	return snap, nil
 }
 
 func (a *DeskApp) restartWatcher(includePublic bool) {
@@ -941,8 +967,10 @@ func (a *DeskApp) restartWatcher(includePublic bool) {
 	if err != nil {
 		return
 	}
-	desktop.WatchDesktop(ctx, userDesktop, includePublic, func() {
-		_, _ = a.rescanAndBroadcast(true)
+	desktop.WatchChanges(ctx, userDesktop, includePublic, func(paths []string) {
+		if ctx.Err() == nil {
+			_, _ = a.rescanAndBroadcast(true, paths...)
+		}
 	})
 }
 
@@ -1029,10 +1057,7 @@ func (a *DeskApp) launchItem(id string) error {
 	if a.store.Settings().CloseOnLaunch {
 		a.hidePanelAnimated()
 	}
-	// Refresh frecency rankings silently in background
-	go func() {
-		_, _ = a.rescanAndBroadcast(true)
-	}()
+	go a.refreshMetadata()
 	return nil
 }
 
@@ -1055,7 +1080,7 @@ func (a *DeskApp) openFolderInExplorer(id string) error {
 
 func (a *DeskApp) renameFolder(path, newName string) (string, error) {
 	oldPath := filepath.Clean(strings.TrimSpace(path))
-	newPath, err := desktop.RenameFolder(oldPath, newName)
+	newPath, err := desktop.RenameItem(oldPath, newName)
 	if err != nil {
 		return "", a.localizeFolderError(err)
 	}
@@ -1273,7 +1298,7 @@ func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool)
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				go func() {
 					pinned, _ := a.store.TogglePin(id)
-					_, _ = a.rescanAndBroadcast(true)
+					a.refreshMetadata()
 					if a.win != nil {
 						if pinned {
 							_ = EventToast.Emit(a.win, a.localize("已置顶 · ", "Pinned · ")+targetName)
@@ -1309,7 +1334,7 @@ func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool)
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					go func() {
 						_ = a.store.SetFolderColor(id, pal.Key)
-						_, _ = a.rescanAndBroadcast(true)
+						a.refreshMetadata()
 					}()
 				},
 			})
@@ -1337,7 +1362,7 @@ func (a *DeskApp) showContextMenu(ctx context.Context, id string, isFolder bool)
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					go func() {
 						_ = a.store.SetCategory(id, cat.id)
-						_, _ = a.rescanAndBroadcast(true)
+						a.refreshMetadata()
 						if a.win != nil {
 							_ = EventToast.Emit(a.win, a.localize("已分类至 · ", "Categorized · ")+cat.label)
 						}

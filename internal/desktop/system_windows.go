@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -17,31 +18,31 @@ import (
 )
 
 var (
-	user32                         = windows.NewLazySystemDLL("user32.dll")
-	shell32                        = windows.NewLazySystemDLL("shell32.dll")
-	procGetForegroundWindow        = user32.NewProc("GetForegroundWindow")
-	procGetClassNameW              = user32.NewProc("GetClassNameW")
-	procGetWindowThreadProcessId   = user32.NewProc("GetWindowThreadProcessId")
-	procGetWindowRect              = user32.NewProc("GetWindowRect")
-	procGetWindowLongPtrW          = user32.NewProc("GetWindowLongPtrW")
-	procMonitorFromWindow          = user32.NewProc("MonitorFromWindow")
-	procGetMonitorInfoW            = user32.NewProc("GetMonitorInfoW")
-	procFindWindowW                = user32.NewProc("FindWindowW")
-	procFindWindowExW              = user32.NewProc("FindWindowExW")
-	procEnumWindows                = user32.NewProc("EnumWindows")
-	procGetWindowTextW             = user32.NewProc("GetWindowTextW")
-	procIsWindowVisible            = user32.NewProc("IsWindowVisible")
-	procSetForegroundWindow        = user32.NewProc("SetForegroundWindow")
-	procBringWindowToTop           = user32.NewProc("BringWindowToTop")
-	procAttachThreadInput          = user32.NewProc("AttachThreadInput")
-	procSendMessageW               = user32.NewProc("SendMessageW")
-	procGetCurrentThreadID         = kernel32.NewProc("GetCurrentThreadId")
-	procShellExecuteW              = shell32.NewProc("ShellExecuteW")
-	procSHChangeNotify             = shell32.NewProc("SHChangeNotify")
-	procSHQueryRecycleBinW         = shell32.NewProc("SHQueryRecycleBinW")
-	procSHEmptyRecycleBinW         = shell32.NewProc("SHEmptyRecycleBinW")
-	procSHQueryUserNotificationSt  = shell32.NewProc("SHQueryUserNotificationState")
-	procSetProcessWorkingSetSize   = kernel32.NewProc("SetProcessWorkingSetSize")
+	user32                        = windows.NewLazySystemDLL("user32.dll")
+	shell32                       = windows.NewLazySystemDLL("shell32.dll")
+	procGetForegroundWindow       = user32.NewProc("GetForegroundWindow")
+	procGetClassNameW             = user32.NewProc("GetClassNameW")
+	procGetWindowThreadProcessId  = user32.NewProc("GetWindowThreadProcessId")
+	procGetWindowRect             = user32.NewProc("GetWindowRect")
+	procGetWindowLongPtrW         = user32.NewProc("GetWindowLongPtrW")
+	procMonitorFromWindow         = user32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW           = user32.NewProc("GetMonitorInfoW")
+	procFindWindowW               = user32.NewProc("FindWindowW")
+	procFindWindowExW             = user32.NewProc("FindWindowExW")
+	procEnumWindows               = user32.NewProc("EnumWindows")
+	procGetWindowTextW            = user32.NewProc("GetWindowTextW")
+	procIsWindowVisible           = user32.NewProc("IsWindowVisible")
+	procSetForegroundWindow       = user32.NewProc("SetForegroundWindow")
+	procBringWindowToTop          = user32.NewProc("BringWindowToTop")
+	procAttachThreadInput         = user32.NewProc("AttachThreadInput")
+	procSendMessageW              = user32.NewProc("SendMessageW")
+	procGetCurrentThreadID        = kernel32.NewProc("GetCurrentThreadId")
+	procShellExecuteW             = shell32.NewProc("ShellExecuteW")
+	procSHChangeNotify            = shell32.NewProc("SHChangeNotify")
+	procSHQueryRecycleBinW        = shell32.NewProc("SHQueryRecycleBinW")
+	procSHEmptyRecycleBinW        = shell32.NewProc("SHEmptyRecycleBinW")
+	procSHQueryUserNotificationSt = shell32.NewProc("SHQueryUserNotificationState")
+	procSetProcessWorkingSetSize  = kernel32.NewProc("SetProcessWorkingSetSize")
 )
 
 // TrimProcessMemory asks Windows to trim unused pages from this process's working set,
@@ -163,7 +164,7 @@ func RunSystemAction(action string) error {
 		return exec.Command("control.exe").Start()
 	case "pc_terminal":
 		if err := exec.Command("wt.exe").Start(); err != nil {
-			return exec.Command("powershell.exe").Start()
+			return exec.Command("pwsh.exe").Start()
 		}
 		return nil
 
@@ -248,9 +249,9 @@ type monitorInfo struct {
 }
 
 const (
-	qunsBusy                = 2
+	qunsBusy                 = 2
 	qunsRunningD3DFullscreen = 3
-	monitorDefaultToNearest = 2
+	monitorDefaultToNearest  = 2
 
 	gwlStyle     = ^uintptr(15) // -16 (GWL_STYLE)
 	wsCaption    = 0x00C00000
@@ -323,31 +324,39 @@ func isNonGameWindowClass(cls string) bool {
 
 // ForceForegroundOwnWindow ensures DeskMagnet's window reliably receives keyboard focus
 // even when summoned from a WH_KEYBOARD_LL fallback while another app owns foreground lock.
-func ForceForegroundOwnWindow(title string) {
-	ownPID := uint32(os.Getpid())
-	var target uintptr
+var foregroundLookup struct {
+	sync.Mutex
+	title  string
+	target uintptr
+}
+var findOwnWindow = syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
+	vis, _, _ := procIsWindowVisible.Call(hwnd)
+	if vis == 0 {
+		return 1
+	}
+	var pid uint32
+	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid != uint32(os.Getpid()) {
+		return 1
+	}
+	if title := foregroundLookup.title; title != "" {
+		var buf [128]uint16
+		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if windows.UTF16ToString(buf[:n]) != title {
+			return 1
+		}
+	}
+	foregroundLookup.target = hwnd
+	return 0
+})
 
-	cb := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
-		vis, _, _ := procIsWindowVisible.Call(hwnd)
-		if vis == 0 {
-			return 1
-		}
-		var pid uint32
-		procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-		if pid != ownPID {
-			return 1
-		}
-		if title != "" {
-			var buf [128]uint16
-			n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-			if windows.UTF16ToString(buf[:n]) != title {
-				return 1
-			}
-		}
-		target = hwnd
-		return 0
-	})
-	procEnumWindows.Call(cb, 0)
+func ForceForegroundOwnWindow(title string) {
+	foregroundLookup.Lock()
+	foregroundLookup.title = title
+	foregroundLookup.target = 0
+	procEnumWindows.Call(findOwnWindow, 0)
+	target := foregroundLookup.target
+	foregroundLookup.Unlock()
 	if target == 0 {
 		return
 	}
@@ -537,7 +546,17 @@ func OpenSystemItem(kind string) error {
 
 // ShellOpen opens any desktop file, folder, .lnk, or .url with the Windows Shell.
 func ShellOpen(path string) error {
-	verbPtr, _ := windows.UTF16PtrFromString("open")
+	return shellVerb(path, "open")
+}
+func ShellRunAs(path string) error {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".exe", ".lnk", ".cmd", ".bat", ".com":
+		return shellVerb(path, "runas")
+	}
+	return errors.New("unsupported application type")
+}
+func shellVerb(path, verb string) error {
+	verbPtr, _ := windows.UTF16PtrFromString(verb)
 	pathPtr, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err

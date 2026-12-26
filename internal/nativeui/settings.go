@@ -91,7 +91,7 @@ func (c *Controller) buildSettingsView() {
 							s.Radius(PillRadius),
 							s.Background(ColAccentSolid),
 							ui.Animate(&ui.Transition{
-								Animation: AnimGlide,
+								Animation: AnimSeg,
 								Match:     settingsTabActiveKey{},
 								Position:  true,
 								Size:      true,
@@ -99,7 +99,7 @@ func (c *Controller) buildSettingsView() {
 						)
 					})
 					ui.Icon(ticon).Style(
-						s.FontSize(12),
+						s.FontSize(FsUI),
 						s.NoShrink(true),
 						s.GroupHover(s.Scale(1.14)),
 						ui.Animate(&ui.Transition{Animation: AnimKubai, Pose: true, Colors: true}),
@@ -140,7 +140,7 @@ func (c *Controller) buildSettingsView() {
 			ui.Animate(&ui.Transition{Animation: AnimSnap, Colors: true, Pose: true}),
 		).OnClick(func() { c.setView("all") }).Children(func() {
 			ui.Icon(IconArrowLeft).Style(
-				s.FontSize(12),
+				s.FontSize(FsUI),
 				s.TextColor(ColTextSecondary),
 				s.GroupHover(s.X(-2.5), s.TextColor(ColTextPrimary)),
 				ui.Animate(&ui.Transition{Animation: AnimKubai, Pose: true, Colors: true}),
@@ -164,16 +164,21 @@ func (c *Controller) buildSettingsView() {
 		s.Overflow(s.Clip),
 	).Children(func() {
 		ui.DynamicOn(c.settingsTab.Get, func(tab int) {
-			switch tab {
-			case 0:
-				c.buildSettingsGeneral()
-			case 1:
-				c.buildSettingsAppearance()
-			case 2:
-				c.buildSettingsDrives()
-			case 3:
-				c.buildSettingsUpdates()
-			}
+			// headerCrossIn 0.28s --spring-open: fade in from -6px on every tab switch
+			attrs := []s.Attr{s.Width(s.Fill), s.Gap(U8), s.Align(s.Stretch)}
+			attrs = append(attrs, headerCrossAttrs(AnimHeader, 0)...)
+			ui.Column().Style(attrs...).Children(func() {
+				switch tab {
+				case 0:
+					c.buildSettingsGeneral()
+				case 1:
+					c.buildSettingsAppearance()
+				case 2:
+					c.buildSettingsDrives()
+				case 3:
+					c.buildSettingsUpdates()
+				}
+			})
 		})
 	})
 
@@ -186,7 +191,7 @@ func (c *Controller) buildSettingsView() {
 		ui.Row().Style(s.Gap(U6), s.Align(s.Center), s.Grow(1)).Children(func() {
 			ui.Box().Style(s.Size(U6), s.Radius(PillRadius), s.Background(ColSuccessFg))
 			ui.Text(func() string {
-				return fmt.Sprintf("DeskMagnet v%s · Windows x64 · %s", c.appVersion, c.t("纯 Go Direct3D 11 原生 GPU 渲染 · 零 WebView2 进程"))
+				return "DeskMagnet v" + c.appVersion
 			}).Style(s.FontSize(FsCaption), s.TextColor(ColTextMuted), s.SingleLine(true))
 		})
 
@@ -248,41 +253,56 @@ func (c *Controller) settingCard(titleZh, descZh string, right func()) {
 	})
 }
 
-// buildToggleSwitch is a direct, stateless GPU pill switch driven purely by get()
-// and OnClick, eliminating reactive ui.Watch mount/rebuild races completely.
-func (c *Controller) buildToggleSwitch(get func() bool, onToggle func(next bool)) {
-	ui.Box().Style(
-		s.Width(38),
-		s.Height(22),
-		s.Padding(2),
-		s.Radius(PillRadius),
-		s.Align(s.Center),
-		s.Cursor(s.CursorPointer),
-		s.NoShrink(true),
-		s.Background(ColInputBorder),
-		s.When(get, s.Background(ColBadgePinBg)),
-		ui.Animate(&ui.Transition{Animation: AnimSnap, Colors: true}),
-	).OnClick(func() {
-		onToggle(!get())
-	}).Children(func() {
-		ui.Box().PassThrough(true).Style(
-			s.Position(s.Absolute),
-			s.Top(2),
+// One coordinate space: the thumb has a 3 dp inset at both ends.
+func (c *Controller) buildToggleSwitch(get func() bool, onToggle func(bool)) {
+	const width, height, thumb = 40, 24, 18
+	const inset = (height - thumb) / 2
+	track := s.LightDark(s.Hex("#CBD1D9"), s.Hex("#515864"))
+	active := s.LightDark(s.Hex("#2563CF"), s.Hex("#3979DB"))
+	ui.Box().Style(s.Width(width), s.Height(height), s.NoShrink(true), s.Radius(height/2),
+		s.Cursor(s.CursorPointer), s.Background(func() s.Color {
+			if get() {
+				return active
+			}
+			return track
+		}),
+		s.Hover(s.Opacity(.91)), s.Pressed(s.Scale(.97)),
+		ui.Animate(&ui.Transition{Animation: AnimSnap, Colors: true, Opacity: true, Pose: true})).
+		OnClick(func() { onToggle(!get()) }).Children(func() {
+		ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Top(inset),
 			s.Left(func() s.Length {
 				if get() {
-					return s.Px(18)
+					return s.Px(width - thumb - inset)
 				}
-				return s.Px(2)
+				return s.Px(inset)
 			}),
-			s.Size(18),
-			s.Radius(PillRadius),
-			s.Background(s.Hex("#FFFFFF")),
-			s.Shadow(s.BoxShadow{Y: 1, Blur: U4, Color: s.RGBA(0, 0, 0, 0.24)}),
-			ui.Animate(&ui.Transition{Animation: AnimSnap, Position: true}),
-		)
+			s.Size(thumb), s.Radius(thumb/2), s.Background(s.Hex("#FFFFFF")),
+			s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, .14)}),
+			ui.Animate(&ui.Transition{Animation: AnimSwitch, Position: true}))
 	})
 }
 
+// ShortcutRecorder paints its own field, focus ring and clear button.
+func (c *Controller) hotkeyField() {
+	r := ui.ShortcutRecorder(c.shortcutSig).Label(c.tPeek("呼出与收起快捷键")).OnRecording(func(on bool) {
+		c.recordingHotkey.Set(on)
+		c.backend.SetHotkeyRecording(on)
+	})
+	r.Style(s.Width(192), s.NoShrink(true), s.FontSize(FsUI))
+	r.OnChange(func() {
+		key := c.shortcutSig.Peek()
+		if key.IsZero() {
+			if prev, e := ui.ParseKeyShortcut(c.settings.Peek().Hotkey); e == nil {
+				c.shortcutSig.Set(prev)
+			}
+			c.showToast(c.tPeek("请录入新的快捷键"))
+			return
+		}
+		if accel := key.Accelerator(); accel != "" && accel != c.settings.Peek().Hotkey {
+			c.updateSettings(func(cfg *config.Settings) { cfg.Hotkey = accel }, c.tPeek("快捷键已更新"))
+		}
+	})
+}
 func (c *Controller) buildSettingsGeneral() {
 	// Compact 2-row hotkey card so recorder + presets never overflow even on expanded rail (236px).
 	ui.Column().Style(
@@ -299,21 +319,11 @@ func (c *Controller) buildSettingsGeneral() {
 				ui.Text(func() string { return c.t("呼出与收起快捷键") }).Style(
 					s.FontSize(FsBody), s.FontWeight(s.Semibold), s.TextColor(ColTextPrimary),
 				)
-				ui.Text(func() string { return c.t("点击快捷键框录入，或选择右侧预设") }).Style(
+				ui.Text(func() string { return c.t("点击录入，Esc 取消") }).Style(
 					s.FontSize(FsCaption), s.TextColor(ColTextSecondary), s.SingleLine(true),
 				)
 			})
-			ui.ShortcutRecorder(c.shortcutSig).
-				OnRecording(func(on bool) {
-					c.backend.SetHotkeyRecording(on)
-					if !on {
-						accel := c.shortcutSig.Peek().Accelerator()
-						if accel != "" && accel != c.settings.Peek().Hotkey {
-							c.updateSettings(func(cfg *config.Settings) { cfg.Hotkey = accel }, c.tPeek("快捷键已更新"))
-						}
-					}
-				}).
-				Style(s.MinWidth(124))
+			c.hotkeyField()
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(U6)).Children(func() {
@@ -321,7 +331,7 @@ func (c *Controller) buildSettingsGeneral() {
 				p := preset
 				isCur := func() bool { return strings.EqualFold(c.settings.Get().Hotkey, p) }
 				ui.Box().Style(
-					s.Height(U24),
+					s.Height(U26),
 					s.Padding(0, U10),
 					s.Radius(PillRadius),
 					s.Align(s.Center),
@@ -329,8 +339,8 @@ func (c *Controller) buildSettingsGeneral() {
 					s.Cursor(s.CursorPointer),
 					s.Background(ColSurfaceSubtle),
 					s.Hover(s.Background(ColSurfaceHover)),
-					s.When(isCur, s.Background(ColAccentSolid), s.Hover(s.Background(ColAccentSolid))),
-					ui.Animate(&ui.Transition{Animation: AnimSnap, Colors: true}),
+					s.When(isCur, s.Background(ColAccentSolid), s.Hover(s.Background(ColAccentSolid))), s.Pressed(s.Scale(.97)),
+					ui.Animate(&ui.Transition{Animation: AnimSnap, Colors: true, Pose: true}),
 				).OnClick(func() {
 					c.updateSettings(func(cfg *config.Settings) { cfg.Hotkey = p }, c.tPeek("快捷键已更新"))
 				}).Children(func() {
@@ -361,11 +371,50 @@ func (c *Controller) buildSettingsGeneral() {
 		})
 	})
 
-	c.settingCard("游戏中屏蔽快捷键", "全局模式下检测到游戏或全屏窗口时自动放行按键", func() {
-		c.buildToggleSwitch(
-			func() bool { return c.settings.Get().DisableInGames },
-			func(v bool) { c.updateSettings(func(cfg *config.Settings) { cfg.DisableInGames = v }, "") },
-		)
+	// Dimmed while the hotkey scope is only-desktop (the option only applies globally).
+	ui.Dynamic(func() {
+		scope := c.settings.Get().HotkeyScope
+		desktopOnly := scope == config.ScopeDesktopOnly
+		desc := "全局模式下检测到游戏或全屏窗口时自动放行按键"
+		if desktopOnly {
+			desc = "仅在「全局界面」模式下生效，检测到游戏或全屏窗口时自动放行按键"
+		}
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Padding(U10, U14),
+			s.Gap(U12),
+			s.Radius(U14),
+			s.Background(ColSurfaceElev),
+			s.BorderWidth(1),
+			s.BorderColor(ColInputBorder),
+			s.Align(s.Center),
+			s.When(func() bool { return desktopOnly }, s.Opacity(0.5)),
+			ui.Animate(&ui.Transition{Animation: AnimColor, Opacity: true}),
+		).Children(func() {
+			ui.Column().Style(s.Grow(1), s.Gap(U2)).Children(func() {
+				ui.Text(func() string { return c.t("游戏中屏蔽快捷键") }).Style(
+					s.FontSize(FsBody),
+					s.FontWeight(s.Semibold),
+					s.Balance(true),
+					s.TextColor(ColTextPrimary),
+					s.SingleLine(true),
+				)
+				ui.Text(func() string { return c.t(desc) }).Style(
+					s.FontSize(FsCaption),
+					s.TextColor(ColTextSecondary),
+					s.SingleLine(true),
+				)
+			})
+			c.buildToggleSwitch(
+				func() bool { return c.settings.Get().DisableInGames },
+				func(v bool) {
+					if c.settings.Peek().HotkeyScope == config.ScopeDesktopOnly {
+						return
+					}
+					c.updateSettings(func(cfg *config.Settings) { cfg.DisableInGames = v }, "")
+				},
+			)
+		})
 	})
 
 	c.settingCard("开机自启动", "登录 Windows 后静默驻留托盘，按下快捷键即刻响应", func() {
@@ -525,7 +574,7 @@ func (c *Controller) buildDriveCard(letter string) {
 			s.Justify(s.Center),
 			s.NoShrink(true),
 		).Children(func() {
-			ui.Text(letter + ":").Style(s.FontSize(FsUI), s.FontWeight(s.Semibold), s.TextColor(ColTextPrimary))
+			ui.Text(letter+":").Style(s.FontSize(FsUI), s.FontWeight(s.Semibold), s.TextColor(ColTextPrimary))
 		})
 
 		ui.Column().Style(s.Grow(1), s.Gap(U2)).Children(func() {
@@ -1016,7 +1065,15 @@ type choiceItem struct {
 	onClick   func()
 }
 
+type choiceThumbKey struct {
+	group *choiceItem
+}
+
 func (c *Controller) buildChoicePills(items []choiceItem) {
+	var groupKey *choiceItem
+	if len(items) > 0 {
+		groupKey = &items[0]
+	}
 	ui.Row().Style(
 		s.Padding(U4),
 		s.Gap(U2),
@@ -1025,9 +1082,10 @@ func (c *Controller) buildChoicePills(items []choiceItem) {
 		s.Align(s.Center),
 		s.NoShrink(true),
 	).Children(func() {
-		for _, it := range items {
-			item := it
+		for i := range items {
+			item := items[i]
 			ui.Row().Group().Style(
+				s.Position(s.Relative),
 				s.Height(U26),
 				s.Padding(0, U10),
 				s.Gap(U4),
@@ -1035,10 +1093,27 @@ func (c *Controller) buildChoicePills(items []choiceItem) {
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(ColSurfaceHover)),
-				s.When(item.active, s.Background(ColAccentSolid), s.Hover(s.Background(ColAccentSolid))),
-				ui.Animate(&ui.Transition{Animation: AnimSnap, Colors: true}),
+				s.When(func() bool { return !item.active() }, s.Hover(s.Background(ColSurfaceHover))),
+				ui.Animate(&ui.Transition{Animation: AnimFast, Colors: true}),
 			).OnClick(item.onClick).Children(func() {
+				// Sliding .seg-thumb: shared geometry springs across items over 360ms --spring-open
+				ui.Show(item.active, func() {
+					ui.Box().PassThrough(true).Style(
+						s.Position(s.Absolute),
+						s.Top(0),
+						s.Right(0),
+						s.Bottom(0),
+						s.Left(0),
+						s.Radius(PillRadius),
+						s.Background(ColAccentSolid),
+						ui.Animate(&ui.Transition{
+							Animation: AnimSeg,
+							Match:     choiceThumbKey{group: groupKey},
+							Position:  true,
+							Size:      true,
+						}),
+					)
+				})
 				if item.icon != nil {
 					ui.Icon(item.icon).Style(
 						s.FontSize(12),
@@ -1056,7 +1131,12 @@ func (c *Controller) buildChoicePills(items []choiceItem) {
 				}
 				ui.Text(func() string { return c.t(item.label) }).Style(
 					s.FontSize(FsCaption),
-					s.FontWeight(s.Medium),
+					s.FontWeight(func() s.Weight {
+						if item.active() {
+							return s.Semibold
+						}
+						return s.Medium
+					}),
 					s.NoWrap(true),
 					s.TextColor(func() s.Color {
 						if item.active() {
@@ -1064,6 +1144,7 @@ func (c *Controller) buildChoicePills(items []choiceItem) {
 						}
 						return ColTextSecondary
 					}),
+					ui.Animate(&ui.Transition{Animation: AnimFast, Colors: true}),
 				)
 			})
 		}

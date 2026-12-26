@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	modDWrite              = syscall.NewLazyDLL("dwrite.dll")
+	modDWrite               = syscall.NewLazyDLL("dwrite.dll")
 	procDWriteCreateFactory = modDWrite.NewProc("DWriteCreateFactory")
 )
 
@@ -52,18 +52,19 @@ const (
 	maxUnpackedFontBytes = 64 << 20
 )
 
-func comCall(obj uintptr, slot uintptr, args ...uintptr) uintptr {
-	vtbl := *(*uintptr)(unsafe.Pointer(obj))
-	fn := *(*uintptr)(unsafe.Pointer(vtbl + slot*unsafe.Sizeof(uintptr(0))))
+//go:uintptrescapes
+func comCall(obj unsafe.Pointer, slot uintptr, args ...uintptr) uintptr {
+	vtbl := *(*unsafe.Pointer)(obj)
+	fn := *(*uintptr)(unsafe.Add(vtbl, slot*unsafe.Sizeof(uintptr(0))))
 	full := make([]uintptr, 0, len(args)+1)
-	full = append(full, obj)
+	full = append(full, uintptr(obj))
 	full = append(full, args...)
 	r, _, _ := syscall.SyscallN(fn, full...)
 	return r
 }
 
-func comRelease(obj uintptr) {
-	if obj != 0 {
+func comRelease(obj unsafe.Pointer) {
+	if obj != nil {
 		comCall(obj, vtRelease)
 	}
 }
@@ -80,26 +81,26 @@ func unpackFontContainer(data []byte) ([]byte, error) {
 		return nil, errors.New("empty font data")
 	}
 
-	var factory5 uintptr
+	var factory5 unsafe.Pointer
 	hr, _, _ := procDWriteCreateFactory.Call(
 		dwriteFactoryTypeShared,
 		uintptr(unsafe.Pointer(&iidIDWriteFactory5)),
 		uintptr(unsafe.Pointer(&factory5)),
 	)
-	if comFailed(hr) || factory5 == 0 {
+	if comFailed(hr) || factory5 == nil {
 		// Fallback path: create base IDWriteFactory and QueryInterface to IDWriteFactory5.
-		var base uintptr
+		var base unsafe.Pointer
 		hr2, _, _ := procDWriteCreateFactory.Call(
 			dwriteFactoryTypeShared,
 			uintptr(unsafe.Pointer(&iidIDWriteFactory)),
 			uintptr(unsafe.Pointer(&base)),
 		)
-		if comFailed(hr2) || base == 0 {
+		if comFailed(hr2) || base == nil {
 			return nil, fmt.Errorf("DWriteCreateFactory failed: HRESULT %#08x", uint32(hr2))
 		}
 		defer comRelease(base)
 		hrQI := comCall(base, vtQueryInterface, uintptr(unsafe.Pointer(&iidIDWriteFactory5)), uintptr(unsafe.Pointer(&factory5)))
-		if comFailed(hrQI) || factory5 == 0 {
+		if comFailed(hrQI) || factory5 == nil {
 			return nil, fmt.Errorf("IDWriteFactory5 unavailable (requires Windows 10 1703+): HRESULT %#08x", uint32(hrQI))
 		}
 	}
@@ -120,7 +121,7 @@ func unpackFontContainer(data []byte) ([]byte, error) {
 		return nil, fmt.Errorf("unexpected DirectWrite container type %d", container)
 	}
 
-	var stream uintptr
+	var stream unsafe.Pointer
 	hrUnpack := comCall(
 		factory5,
 		vtFactory5UnpackFontFile,
@@ -130,7 +131,7 @@ func unpackFontContainer(data []byte) ([]byte, error) {
 		uintptr(unsafe.Pointer(&stream)),
 	)
 	runtime.KeepAlive(data)
-	if comFailed(hrUnpack) || stream == 0 {
+	if comFailed(hrUnpack) || stream == nil {
 		return nil, fmt.Errorf("IDWriteFactory5::UnpackFontFile failed: HRESULT %#08x", uint32(hrUnpack))
 	}
 	defer comRelease(stream)
@@ -143,7 +144,7 @@ func unpackFontContainer(data []byte) ([]byte, error) {
 		return nil, fmt.Errorf("invalid unpacked font size: %d", fileSize)
 	}
 
-	var fragStart uintptr
+	var fragStart unsafe.Pointer
 	var fragCtx uintptr
 	hrRead := comCall(
 		stream,
@@ -153,12 +154,12 @@ func unpackFontContainer(data []byte) ([]byte, error) {
 		uintptr(fileSize),
 		uintptr(unsafe.Pointer(&fragCtx)),
 	)
-	if comFailed(hrRead) || fragStart == 0 {
+	if comFailed(hrRead) || fragStart == nil {
 		return nil, fmt.Errorf("IDWriteFontFileStream::ReadFileFragment failed: HRESULT %#08x", uint32(hrRead))
 	}
 	defer comCall(stream, vtStreamReleaseFileFragment, fragCtx)
 
 	out := make([]byte, int(fileSize))
-	copy(out, unsafe.Slice((*byte)(unsafe.Pointer(fragStart)), int(fileSize)))
+	copy(out, unsafe.Slice((*byte)(fragStart), int(fileSize)))
 	return out, nil
 }

@@ -20,7 +20,6 @@ var (
 	procGetDriveTypeW           = kernel32.NewProc("GetDriveTypeW")
 	procGetDiskFreeSpaceExW     = kernel32.NewProc("GetDiskFreeSpaceExW")
 	procGetVolumeInformationW   = kernel32.NewProc("GetVolumeInformationW")
-	procCancelIoEx              = kernel32.NewProc("CancelIoEx")
 )
 
 const driveFixed = 3
@@ -216,19 +215,16 @@ func watchDriveSubtree(ctx context.Context, root string, onEvent func(action uin
 	}
 	defer windows.CloseHandle(hEvent)
 
-	// Cancel pending overlapped I/O immediately when context is cancelled.
-	stopDone := make(chan struct{})
-	defer close(stopDone)
-	go func() {
-		select {
-		case <-ctx.Done():
-			procCancelIoEx.Call(uintptr(hDir), 0)
-			_ = windows.SetEvent(hEvent)
-		case <-stopDone:
+	// Drain cancellation before closing either handle. CancelIoEx completes the
+	// pending read asynchronously; the event belongs exclusively to the kernel.
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { defer close(done); _ = windows.CancelIoEx(hDir, nil) })
+	defer func() {
+		if !stop() {
+			<-done
 		}
 	}()
-
-	const notifyFilter = windows.FILE_NOTIFY_CHANGE_FILE_NAME | windows.FILE_NOTIFY_CHANGE_DIR_NAME
+	const notifyFilter = windows.FILE_NOTIFY_CHANGE_FILE_NAME | windows.FILE_NOTIFY_CHANGE_DIR_NAME | windows.FILE_NOTIFY_CHANGE_SIZE | windows.FILE_NOTIFY_CHANGE_LAST_WRITE
 	buf := make([]byte, 64*1024)
 
 	for {
@@ -253,8 +249,18 @@ func watchDriveSubtree(ctx context.Context, root string, onEvent func(action uin
 			return
 		}
 
+		// Cancellation may have raced between the loop check and read submission.
+		if ctx.Err() != nil {
+			_ = windows.CancelIoEx(hDir, &ov)
+		}
 		_, waitErr := windows.WaitForSingleObject(hEvent, windows.INFINITE)
-		if waitErr != nil || ctx.Err() != nil {
+		if waitErr != nil {
+			_ = windows.CancelIoEx(hDir, &ov)
+			var n uint32
+			_ = windows.GetOverlappedResult(hDir, &ov, &n, true)
+			return
+		}
+		if ctx.Err() != nil {
 			return
 		}
 
