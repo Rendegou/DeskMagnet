@@ -73,7 +73,7 @@ func (s *stubBackend) Refresh() (desktop.Snapshot, error) { return s.snap, nil }
 func (s *stubBackend) Search(view, category, query string) search.SearchResponse {
 	return s.eng.Query(view, category, query)
 }
-func (s *stubBackend) SearchDrives(string, int, bool, string) driveindex.DriveSearchResponse {
+func (s *stubBackend) SearchDrives(string, int, string, func() bool) driveindex.DriveSearchResponse {
 	return driveindex.DriveSearchResponse{}
 }
 func (s *stubBackend) GetDriveStatuses() []driveindex.DriveStatus { return s.drives }

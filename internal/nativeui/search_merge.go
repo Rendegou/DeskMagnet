@@ -266,46 +266,55 @@ func driveItemToSearchResult(d driveindex.DriveSearchItem) search.SearchResult {
 // MergeDriveResults blends indexed disk matches into ranked desktop results,
 // deduplicating executables via AppIdentity and keeping desktop hits first on ties.
 func MergeDriveResults(desktopResults []search.SearchResult, driveResp *driveindex.DriveSearchResponse, typ ResultType) []search.SearchResult {
+	return mergeOrderedResults(desktopResults, driveResp, typ, "")
+}
+
+func mergeOrderedResults(desktopResults []search.SearchResult, driveResp *driveindex.DriveSearchResponse, typ ResultType, order string) []search.SearchResult {
 	if driveResp == nil || len(driveResp.Items) == 0 {
 		return desktopResults
 	}
 	isApp := typ == ResultTypeApp
 	claims := collectDesktopClaims(desktopResults, isApp)
-	seenPaths := map[string]bool{}
 	seenDrive := newIdentityClaims()
 
-	var driveResults []search.SearchResult
+	merged := make([]search.SearchResult, 0, len(desktopResults)+len(driveResp.Items))
+	merged = append(merged, desktopResults...)
 	for _, di := range driveResp.Items {
 		if !driveItemMatchesType(di, typ) {
 			continue
 		}
 		norm := normalizeResultPath(di.Path)
-		if claims.paths[norm] || seenPaths[norm] {
+		if claims.paths[norm] || seenDrive.paths[norm] {
 			continue
 		}
 		if isApp {
 			if di.Helper {
 				continue
 			}
-			if driveAppConflicts(di, claims, true) {
-				continue
+			if di.App == nil {
+				seenDrive.paths[norm] = true
+				seenDrive.bases[pathBase(norm)] = true
+			} else {
+				if driveAppConflicts(di, claims, true) || driveAppConflicts(di, seenDrive, false) {
+					continue
+				}
+				recordDriveIdentity(di, &seenDrive)
 			}
-			if driveAppConflicts(di, seenDrive, false) {
-				continue
-			}
-			recordDriveIdentity(di, &seenDrive)
+		} else {
+			seenDrive.paths[norm] = true
 		}
-		seenPaths[norm] = true
-		driveResults = append(driveResults, driveItemToSearchResult(di))
+		merged = append(merged, driveItemToSearchResult(di))
 	}
-	if len(driveResults) == 0 {
+	if len(merged) == len(desktopResults) {
 		return desktopResults
 	}
-	merged := make([]search.SearchResult, 0, len(desktopResults)+len(driveResults))
-	merged = append(merged, desktopResults...)
-	merged = append(merged, driveResults...)
-	sort.SliceStable(merged, func(i, j int) bool {
-		return merged[i].Score > merged[j].Score
-	})
+	if order != "" {
+		sortResults(merged, order)
+		return merged
+	}
+	less := func(i, j int) bool { return merged[i].Score > merged[j].Score }
+	if !sort.SliceIsSorted(merged, less) {
+		sort.SliceStable(merged, less)
+	}
 	return merged
 }

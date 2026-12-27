@@ -36,8 +36,8 @@ func (b nativeBackend) Search(view, category, query string) search.SearchRespons
 	return b.svc.Search(view, category, query)
 }
 
-func (b nativeBackend) SearchDrives(query string, limit int, enrich bool, kind string) driveindex.DriveSearchResponse {
-	return b.svc.SearchDrives(query, limit, enrich, kind)
+func (b nativeBackend) SearchDrives(query string, limit int, kind string, canceled func() bool) driveindex.DriveSearchResponse {
+	return b.svc.SearchDrives(query, limit, kind, canceled)
 }
 
 func (b nativeBackend) GetDriveStatuses() []driveindex.DriveStatus {

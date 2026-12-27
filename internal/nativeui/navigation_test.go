@@ -23,7 +23,7 @@ func TestGridBoundaries(t *testing.T) {
 	if gridStep(0, 0, 1) != 0 {
 		t.Fatal("empty grid")
 	}
-	if diskDelay(" 中文 ") != 48*time.Millisecond || diskDelay("😊") != 90*time.Millisecond || diskDelay("abc") != 18*time.Millisecond || diskDelay(" ") != 0 {
+	if diskDelay(" 中文 ") != 4*time.Millisecond || diskDelay("😊") != 8*time.Millisecond || diskDelay("abc") != 0 || diskDelay(" ") != 0 {
 		t.Fatal("input delays")
 	}
 }

@@ -62,6 +62,9 @@ type DriveSearchResponse struct {
 	Query         string            `json:"query"`
 	EnabledDrives []string          `json:"enabledDrives"`
 	DurationMs    float64           `json:"durationMs"`
+	// Only a versioned app response can share a completed identity pass.
+	// Never annotate the slice already published to the UI in place.
+	refined *atomic.Pointer[[]DriveSearchItem]
 }
 
 type driveWorker struct {
@@ -269,13 +272,32 @@ func (m *Manager) Search(rawQuery string, limit int, enrich bool, kinds ...strin
 	if len(kinds) > 0 {
 		kind = kinds[0]
 	}
+	gen := m.searchGen.Add(1)
+	return m.search(rawQuery, limit, enrich, kind, func() bool { return m.searchGen.Load() != gen })
+}
+
+// SearchInteractive uses the UI's input generation. Clearing the field, IME
+// composition and hiding the panel can cancel a scan without starting another.
+func (m *Manager) SearchInteractive(rawQuery string, limit int, kind string, canceled func() bool) DriveSearchResponse {
+	resp := m.search(rawQuery, limit, false, kind, canceled)
+	if resp.refined != nil {
+		if ready := resp.refined.Load(); ready != nil {
+			resp.Items = *ready
+		}
+	}
+	return resp
+}
+
+func (m *Manager) search(rawQuery string, limit int, enrich bool, kind string, aborted func() bool) DriveSearchResponse {
+	if aborted() {
+		return DriveSearchResponse{}
+	}
 	start := time.Now()
 	q := strings.ToLower(strings.TrimSpace(rawQuery))
 	if limit <= 0 || limit > 200 {
 		limit = 80
 	}
 
-	gen := m.searchGen.Add(1)
 	version := m.indexVersion.Load()
 	cacheKey := ""
 	if q != "" {
@@ -345,7 +367,6 @@ func (m *Manager) Search(rawQuery string, limit int, enrich bool, kinds ...strin
 		}
 		tokens = append(tokens, []byte(f))
 	}
-	aborted := func() bool { return m.searchGen.Load() != gen }
 
 	type partRes struct {
 		letter string
@@ -412,7 +433,7 @@ func (m *Manager) Search(rawQuery string, limit int, enrich bool, kinds ...strin
 	if len(all) > limit {
 		all = all[:limit]
 	}
-	enrichDriveAppIdentities(all, enrich)
+	enrichDriveAppIdentities(all, enrich, aborted)
 
 	resp := DriveSearchResponse{
 		Items:         all,
@@ -422,6 +443,9 @@ func (m *Manager) Search(rawQuery string, limit int, enrich bool, kinds ...strin
 		DurationMs:    float64(time.Since(start).Microseconds()) / 1000.0,
 	}
 	if cacheKey != "" && m.indexVersion.Load() == version && !aborted() {
+		if !enrich && kind == "app" && len(all) > 0 {
+			resp.refined = new(atomic.Pointer[[]DriveSearchItem])
+		}
 		m.cacheStore(cacheKey, resp)
 	}
 	return resp
@@ -1128,16 +1152,46 @@ func normalizeLetter(raw string) string {
 	return string(ch)
 }
 
+// Bound waiting batches as well as active reads if an OS call stalls.
+var refinementSlots = make(chan struct{}, 2)
+
+// RefineApplications enriches a private copy only. The manager's cached response
+// can be in use by a newer search while Windows is still reading PE resources.
+func RefineApplications(resp DriveSearchResponse, aborted func() bool) (DriveSearchResponse, bool) {
+	if aborted() || len(resp.Items) == 0 || resp.refined != nil && resp.refined.Load() != nil {
+		return DriveSearchResponse{}, false
+	}
+	select {
+	case refinementSlots <- struct{}{}:
+		defer func() { <-refinementSlots }()
+	default:
+		return DriveSearchResponse{}, false
+	}
+	resp.Items = slices.Clone(resp.Items)
+	enrichDriveAppIdentities(resp.Items, true, aborted)
+	if aborted() {
+		return DriveSearchResponse{}, false
+	}
+	if resp.refined != nil {
+		items := resp.Items
+		resp.refined.CompareAndSwap(nil, &items)
+	}
+	return resp, true
+}
+
+// Limit outstanding OS reads even when a new request supersedes a blocked one.
+var identitySlots = make(chan struct{}, 4)
+
 // enrichDriveAppIdentities flags helper/update/uninstaller binaries by name (cheap,
 // always done) and, only when enrich is true, annotates the final top-K executable
 // matches with app identity (cached by path+mtime). Callers skip enrich when the
 // query cannot collide with a desktop app, so file/folder searches never touch PE
 // version resources. A small worker pool keeps cold metadata reads bounded.
-func enrichDriveAppIdentities(items []DriveSearchItem, enrich bool) {
+func enrichDriveAppIdentities(items []DriveSearchItem, enrich bool, aborted func() bool) {
 	if len(items) == 0 {
 		return
 	}
-	candidates := make([]int, 0, len(items))
+	var candidates []int
 	for i := range items {
 		it := &items[i]
 		if it.IsDir {
@@ -1151,40 +1205,31 @@ func enrichDriveAppIdentities(items []DriveSearchItem, enrich bool) {
 			it.Helper = true
 			continue
 		}
-		if enrich {
+		if enrich && it.App == nil {
 			candidates = append(candidates, i)
 		}
 	}
 	if len(candidates) == 0 {
 		return
 	}
-	workers := runtime.GOMAXPROCS(0)
-	if workers < 1 {
-		workers = 1
-	}
-	if workers > 4 {
-		workers = 4
-	}
-	if workers > len(candidates) {
-		workers = len(candidates)
-	}
-	workers = min(workers, 4)
-	jobs := make(chan int)
+	workers := min(runtime.GOMAXPROCS(0), cap(identitySlots), len(candidates))
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for idx := range jobs {
+			identitySlots <- struct{}{}
+			defer func() { <-identitySlots }()
+			for i := w; i < len(candidates); i += workers {
+				if aborted() {
+					return
+				}
+				idx := candidates[i]
 				it := &items[idx]
 				it.App = appidentity.ForExecutable(it.Path)
 			}
 		}()
 	}
-	for _, idx := range candidates {
-		jobs <- idx
-	}
-	close(jobs)
 	wg.Wait()
 }
 

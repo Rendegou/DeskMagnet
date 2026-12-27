@@ -96,3 +96,57 @@ func TestSearchEntryFrames(t *testing.T) {
 		t.Fatal("expected changing entrance and stable final frame", tt.Texts())
 	}
 }
+
+func BenchmarkInboxRead(b *testing.B) {
+	backend := newStubBackend()
+	for i := range 1000 {
+		item := backend.snap.Items[0]
+		item.IsNew = i%10 == 0
+		backend.snap.Items = append(backend.snap.Items, item)
+	}
+	c := NewController(backend)
+	b.Run("rebuild", func(b *testing.B) {
+		for b.Loop() {
+			if len(inboxItemsFrom(backend.snap)) < 100 {
+				b.Fatal()
+			}
+		}
+	})
+	b.Run("snapshot", func(b *testing.B) {
+		for b.Loop() {
+			if len(c.newItemsPeek()) < 100 {
+				b.Fatal()
+			}
+		}
+	})
+}
+func TestSearchPageBoundary(t *testing.T) {
+	b := newStubBackend()
+	b.drives = nil
+	b.cfg.AutoCheck = false
+	c := NewController(b)
+	tt := ui.NewTester(c.View, 912, 576)
+	c.OnVisibility(true)
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+	if !tt.HasText("DeskMagnet") {
+		t.Fatal(tt.Texts())
+	}
+	for _, q := range []string{"chr", "chrome", ""} {
+		seq := c.pageSlideSeq.Peek()
+		c.query.Set(q)
+		tt.Frame()
+		tt.Advance(20 * time.Millisecond)
+		tt.Frame()
+		awaitDesktopFrame(t, c, tt)
+		if c.listMode.Peek() != (q != "") || c.pageSlideSeq.Peek() != seq {
+			t.Fatal(q)
+		}
+		tt.Advance(time.Second)
+		tt.Frame()
+		if !tt.HasText("Google Chrome") {
+			t.Fatal(tt.Texts())
+		}
+	}
+}

@@ -155,11 +155,11 @@ func (s *DeskService) RebuildDriveIndex(letter string) {
 	}
 }
 
-func (s *DeskService) SearchDrives(query string, limit int, enrich bool, kind string) driveindex.DriveSearchResponse {
+func (s *DeskService) SearchDrives(query string, limit int, kind string, canceled func() bool) driveindex.DriveSearchResponse {
 	if s.app.drives == nil {
 		return driveindex.DriveSearchResponse{Items: []driveindex.DriveSearchItem{}, Query: query}
 	}
-	return s.app.drives.Search(query, limit, enrich, kind)
+	return s.app.drives.SearchInteractive(query, limit, kind, canceled)
 }
 
 func (s *DeskService) ListDirectory(path string) (desktop.DirectoryListing, error) {
@@ -413,11 +413,9 @@ func main() {
 		return
 	}
 	mygo.App.SetName("DeskMagnet")
-	mygo.App.SetVersion("1.2.0")
+	mygo.App.SetVersion("1.2.1")
 
-	// Keep Go heap tight; Direct3D 11 GPU native UI needs zero WebView2 flags or child processes.
-	debug.SetGCPercent(25)
-	debug.SetMemoryLimit(24 << 20)
+	setPanelMemoryBudget(false)
 
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
@@ -745,6 +743,18 @@ func evenFloor(v float64) int {
 	return n
 }
 
+// Give the renderer and parallel scans room to allocate between collections.
+// These are soft Go runtime budgets, separate from the mapped drive files.
+func setPanelMemoryBudget(open bool) {
+	if open {
+		debug.SetMemoryLimit(64 << 20)
+		debug.SetGCPercent(75)
+		return
+	}
+	debug.SetGCPercent(25)
+	debug.SetMemoryLimit(24 << 20)
+}
+
 func (a *DeskApp) showPanel() {
 	a.visMu.Lock()
 	if a.hideTimer != nil {
@@ -764,6 +774,9 @@ func (a *DeskApp) showPanel() {
 		a.visMu.Unlock()
 		a.createPanelWindow(true)
 		return
+	}
+	if !a.panelOpen {
+		setPanelMemoryBudget(true)
 	}
 	a.panelOpen = true
 	a.lastShowAt = time.Now()
@@ -841,6 +854,9 @@ func (a *DeskApp) hidePanelAnimated() {
 	a.hideTimer = time.AfterFunc(nativeui.AnimIslandClose.Duration, func() {
 		a.visMu.Lock()
 		stillClosed := !a.panelOpen
+		if stillClosed {
+			setPanelMemoryBudget(false)
+		}
 		curW := a.win
 		a.hideTimer = nil
 		a.visMu.Unlock()

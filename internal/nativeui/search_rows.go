@@ -1,15 +1,84 @@
 package nativeui
 
 import (
+	"fmt"
+	"slices"
+	"time"
+
 	"deskmagnet/internal/desktop"
 	"deskmagnet/internal/driveindex"
 	"deskmagnet/internal/search"
-	"fmt"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"slices"
-	"time"
 )
+
+// Keep every page and up-to-date scores for commands. Only the count and
+// visible page drive rendering. Page changes have their own reactive signals.
+// Treat each published slice as immutable.
+type resultList struct {
+	owner    *Controller
+	items    []search.SearchResult
+	revision *ui.Signal[uint64]
+}
+
+func (r *resultList) Peek() []search.SearchResult { return r.items }
+
+func (r *resultList) Get() []search.SearchResult {
+	r.revision.Get()
+	return r.items
+}
+
+func (r *resultList) Set(next []search.SearchResult) {
+	old := r.items
+	r.items = next
+	c := r.owner
+	if c.listMode.Peek() && len(old) == len(next) {
+		start, end := resultRange(len(next), c.page.Peek(), c.pageSizePeek())
+		same := true
+		for i := start; i < end; i++ {
+			if old[i].DesktopItem != next[i].DesktopItem {
+				same = false
+				break
+			}
+		}
+		if same {
+			return
+		}
+	}
+	r.revision.Set(r.revision.Peek() + 1)
+}
+
+func resultRange(n, page, size int) (int, int) {
+	start := min(max(page, 0), max(0, (n-1)/size)) * size
+	return start, min(n, start+size)
+}
+
+// A late click from a departing page must not launch a now-hidden item.
+func (c *Controller) visibleResultIndex(id string) int {
+	if c.holding || c.searchDebounceCancel != nil {
+		return -1
+	}
+	items := c.results.Peek()
+	start, end := resultRange(len(items), c.page.Peek(), c.pageSizePeek())
+	for i := start; i < end; i++ {
+		if items[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (c *Controller) clickResult(id string) {
+	if c.suppressTile == id {
+		c.suppressTile = ""
+		return
+	}
+	if i := c.visibleResultIndex(id); i >= 0 {
+		c.selectedIdx.Set(i)
+		c.kbdNav.Set(false)
+		c.activateItem(c.results.Peek()[i])
+	}
+}
 
 func resultSize(n int64) string {
 	if n < 1024 {
@@ -24,13 +93,26 @@ func resultSize(n int64) string {
 	}
 	return ""
 }
+
+// A score, highlight or rank change must not re-create a row. MyGo compares
+// the whole value for retained keys, so pass just the item drawn by the row.
+func (c *Controller) visibleSearchRows() []desktop.DesktopItem {
+	results := c.results.Get()
+	start, end := resultRange(len(results), c.page.Get(), c.pageSize())
+	items := make([]desktop.DesktopItem, end-start)
+	for i := range items {
+		items[i] = results[start+i].DesktopItem
+	}
+	return items
+}
+
 func (c *Controller) buildSearchRows() {
 	ui.Show(func() bool { return c.drivePending.Get() && len(c.results.Get()) == 0 }, func() {
 		ui.Text(func() string { return c.t("正在搜索磁盘…") }).Style(s.FontSize(FsUI), s.TextColor(ColTextSecondary))
 	})
 	ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Rows(func() s.TrackList { return s.Repeat(c.pageSize(), s.Fr(1)) }), s.Gap(U2)).Children(func() {
-		ui.For(c.visibleDesktopTiles, func(t desktopTileItem) string { return t.Item.ID }, func(t desktopTileItem) {
-			it := t.Item
+		ui.For(c.visibleSearchRows, func(item desktop.DesktopItem) string { return item.ID }, func(item desktop.DesktopItem) {
+			it := search.SearchResult{DesktopItem: item}
 			selected := func() bool {
 				if c.batch.active.Get() {
 					return c.batch.selected.Get()[it.ID]
@@ -49,25 +131,15 @@ func (c *Controller) buildSearchRows() {
 			ui.Row().Style(entrance, s.Width(s.Fill), s.Height(s.Fill), s.Radius(U12), s.Padding(0, U12), s.Align(s.Center), s.Gap(U10), s.Overflow(s.Clip), s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(ColSurfaceHover)), s.When(selected, s.Background(ColSurfaceActive)),
 				s.Pressed(s.Scale(.992)), ui.Animate(motion)).
-				OnClick(func() {
-					if c.suppressTile == it.ID {
-						c.suppressTile = ""
-						return
-					}
-					for i, r := range c.results.Peek() {
-						if r.ID == it.ID {
-							c.selectedIdx.Set(i)
-							c.activateItem(r)
-							return
-						}
-					}
-				}).OnPointer(func(ev ui.PointerEvent) {
-				if c.holding || c.searchDebounceCancel != nil {
+				OnClick(func() { c.clickResult(it.ID) }).OnPointer(func(ev ui.PointerEvent) {
+				i := c.visibleResultIndex(it.ID)
+				if i < 0 {
 					return
 				}
-				c.onTilePointer(ev, it)
+				current := c.results.Peek()[i]
+				c.onTilePointer(ev, current)
 				if ev.Button == 1 && ev.Kind == ui.PointerPress {
-					c.openContextMenu(ContextMenuState{Kind: CtxItem, AnchorX: ev.Window.X, AnchorY: ev.Window.Y, Item: it})
+					c.openContextMenu(ContextMenuState{Kind: CtxItem, AnchorX: ev.Window.X, AnchorY: ev.Window.Y, Item: current})
 				}
 			}).Children(func() {
 				c.buildItemIcon(it, true)
@@ -84,10 +156,36 @@ func (c *Controller) buildSearchRows() {
 }
 
 func sortResults(items []search.SearchResult, order string) {
-	key := func(a search.SearchResult) driveindex.Key {
+	key := func(a *search.SearchResult) driveindex.Key {
 		return driveindex.Key{Name: a.Name, Path: a.Path, Score: a.Score, Size: a.Size, Known: a.Size >= 0, Dir: a.Kind == desktop.KindFolder}
 	}
-	slices.SortStableFunc(items, func(a, b search.SearchResult) int { return driveindex.Compare(order, key(a), key(b)) })
+	// Sort small indices rather than swapping full desktop records on each
+	// comparison. Original position breaks exact ties just like a stable sort.
+	index := make([]int, len(items))
+	for i := range index {
+		index[i] = i
+	}
+	slices.SortFunc(index, func(i, j int) int {
+		if d := driveindex.Compare(order, key(&items[i]), key(&items[j])); d != 0 {
+			return d
+		}
+		return i - j
+	})
+	// Apply each permutation cycle once in place.
+	for i, src := range index {
+		if i == src {
+			continue
+		}
+		tmp := items[i]
+		dst := i
+		for src != i {
+			items[dst] = items[src]
+			index[dst] = dst
+			dst, src = src, index[src]
+		}
+		items[dst] = tmp
+		index[dst] = dst
+	}
 }
 func (c *Controller) orderControl() {
 	orders := []string{"", "-size", "size", "name", "-name"}

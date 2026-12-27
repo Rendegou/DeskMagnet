@@ -22,11 +22,11 @@ func diskDelay(q string) time.Duration {
 	case 0:
 		return 0
 	case 1:
-		return 90 * time.Millisecond
+		return 8 * time.Millisecond
 	case 2:
-		return 48 * time.Millisecond
+		return 4 * time.Millisecond
 	default:
-		return 18 * time.Millisecond
+		return 0
 	}
 }
 

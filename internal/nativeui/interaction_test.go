@@ -17,7 +17,7 @@ type interactionBackend struct {
 }
 
 func (b *interactionBackend) LaunchItem(id string) error { b.launched <- id; return nil }
-func (b *interactionBackend) SearchDrives(q string, limit int, enrich bool, kind string) driveindex.DriveSearchResponse {
+func (b *interactionBackend) SearchDrives(q string, limit int, kind string, canceled func() bool) driveindex.DriveSearchResponse {
 	response := make(chan driveindex.DriveSearchResponse, 1)
 	b.replies <- response
 	return <-response
@@ -46,6 +46,7 @@ func TestSearchRowsAndShortcutBoundaries(t *testing.T) {
 	tt.Frame()
 	tt.Advance(100 * time.Millisecond)
 	tt.Frame()
+	awaitDesktopFrame(t, c, tt)
 	if !tt.HasText("T:/docs/Report00") || tt.HasText("T:/docs/Report07") {
 		t.Fatal(tt.Texts())
 	}

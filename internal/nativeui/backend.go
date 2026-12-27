@@ -51,7 +51,7 @@ type Backend interface {
 	Bootstrap() BootstrapState
 	Refresh() (desktop.Snapshot, error)
 	Search(view, category, query string) search.SearchResponse
-	SearchDrives(query string, limit int, enrich bool, kind string) driveindex.DriveSearchResponse
+	SearchDrives(query string, limit int, kind string, canceled func() bool) driveindex.DriveSearchResponse
 	GetDriveStatuses() []driveindex.DriveStatus
 	SetDriveEnabled(letter string, enabled bool) ([]driveindex.DriveStatus, error)
 	RebuildDriveIndex(letter string)

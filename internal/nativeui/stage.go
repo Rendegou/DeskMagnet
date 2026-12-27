@@ -82,8 +82,8 @@ func (c *Controller) buildMainStageView() {
 }
 
 func (c *Controller) windowGrip() {
-	ui.Row().Group().DragWindow().OnWindowDoubleClick(c.backend.ResetPosition).Style(s.Width(96), s.Height(U36), s.NoShrink(true), s.Cursor(s.CursorMove), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-		ui.Box().PassThrough(true).Style(s.Width(36), s.Height(4), s.Radius(2), s.Background(ColTextMuted), s.Opacity(.55), s.GroupHover(s.Opacity(1), s.Scale(1.1)), ui.Animate(&ui.Transition{Animation: AnimSnap, Opacity: true, Pose: true}))
+	ui.Row().Group().DragWindow().OnWindowDoubleClick(c.backend.ResetPosition).Style(s.Width(96), s.Height(U36), s.NoShrink(true), s.Cursor(s.CursorMove), s.Align(s.Center)).Children(func() {
+		ui.Text("DeskMagnet").PassThrough(true).Style(s.FontSize(FsTitle), s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(ColTextSecondary), s.GroupHover(s.TextColor(ColTextPrimary)), ui.Animate(&ui.Transition{Animation: AnimSnap, Colors: true}))
 	})
 }
 func (c *Controller) buildDesktopTopBar() {
@@ -1047,17 +1047,7 @@ func (c *Controller) visibleDesktopTiles() []desktopTileItem {
 	if len(res) == 0 {
 		return nil
 	}
-	ps := c.pageSize()
-	pg := c.page.Get()
-	totalPages := max(1, (len(res)+ps-1)/ps)
-	if pg >= totalPages {
-		pg = totalPages - 1
-	}
-	if pg < 0 {
-		pg = 0
-	}
-	start := pg * ps
-	end := min(len(res), start+ps)
+	start, end := resultRange(len(res), c.page.Get(), c.pageSize())
 	slice := res[start:end]
 
 	inAllView := c.dirView.Get() == nil && c.activeView.Get() == "all"
@@ -1099,7 +1089,21 @@ func (c *Controller) buildDesktopGrid() {
 		s.Height(s.Fill),
 		s.Overflow(s.Clip),
 	).Children(func() {
-		ui.Show(func() bool { return c.listMode.Get() }, c.buildSearchRows, func() {
+		ui.Show(func() bool { return c.listMode.Get() }, func() {
+			ui.For(pageFrames, func(f gridPageFrame) uint64 { return f.Seq }, func(f gridPageFrame) {
+				dir := f.Dir
+				if dir == 0 {
+					dir = 1
+				}
+				frame := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+				if !c.reduceMotion() {
+					frame.Style(s.Enter(s.X(float32(dir)*28), s.Opacity(.85)), ui.Animate(&ui.Transition{Animation: AnimPageSlide, Pose: true, Opacity: true, ExitDuration: -1}))
+				}
+				frame.Children(c.buildSearchRows)
+			})
+		}, func() {
+			returning := c.returningFromSearch
+			c.returningFromSearch = false
 			// Outer key remounts only on full view entries (open panel / switch view) so
 			// tiles replay the staggered entrance; page flips and tag FLIP stay inside.
 			ui.For(func() []uint64 {
@@ -1112,7 +1116,14 @@ func (c *Controller) buildDesktopGrid() {
 					enterX := float32(f.Dir) * 38
 					enterOpacity := float32(1)
 					if f.Dir != 0 {
-						enterOpacity = 0.2
+						enterOpacity = .2
+					} else if returning {
+						enterX = -28
+						enterOpacity = .85
+					}
+					if c.reduceMotion() {
+						enterX = 0
+						enterOpacity = 1
 					}
 					ui.Box().Style(
 						s.Width(s.Fill),
@@ -1134,7 +1145,7 @@ func (c *Controller) buildDesktopGrid() {
 						}),
 					).Children(func() {
 						ui.For(c.visibleDesktopTiles, func(t desktopTileItem) string { return t.Item.ID }, func(t desktopTileItem) {
-							c.buildTileCard(t)
+							c.buildTileCard(t, returning || f.Dir != 0)
 						})
 					})
 				})
@@ -1176,7 +1187,7 @@ func (c *Controller) buildDesktopGrid() {
 	})
 }
 
-func (c *Controller) buildTileCard(tile desktopTileItem) {
+func (c *Controller) buildTileCard(tile desktopTileItem, sliding bool) {
 	item := tile.Item
 	hasSubtag := tile.HasSubtag
 	tagText := tile.TagText
@@ -1199,7 +1210,7 @@ func (c *Controller) buildTileCard(tile desktopTileItem) {
 	// opacity 0 / translateY(10) / scale(.84) with --spring-open.
 	enterAnim := AnimTileFlip
 	enterAnim.Delay = min(time.Duration(tile.Index)*staggerStep, staggerMax)
-	if c.reduceMotion() {
+	if c.reduceMotion() || sliding {
 		enterAnim.Delay = 0
 		enterAnim.Duration = 0
 	}
@@ -1237,23 +1248,10 @@ func (c *Controller) buildTileCard(tile desktopTileItem) {
 				s.Pressed(s.Background(ColSurfaceActive)),
 				s.When(isSelected, s.Background(ColSurfaceHover), s.BorderColor(ColSelectRing)),
 				ui.Animate(&ui.Transition{Animation: AnimFast, Colors: true}),
-			).OnClick(func() {
-				if c.suppressTile == item.ID {
-					c.suppressTile = ""
+			).OnClick(func() { c.clickResult(item.ID) }).OnPointer(func(ev ui.PointerEvent) {
+				if c.holding || c.searchDebounceCancel != nil {
 					return
 				}
-				res := c.results.Peek()
-				for i, r := range res {
-					if r.ID == item.ID {
-						c.selectedIdx.Set(i)
-						c.kbdNav.Set(false)
-						c.activateItem(r)
-						return
-					}
-				}
-				c.kbdNav.Set(false)
-				c.activateItem(item)
-			}).OnPointer(func(ev ui.PointerEvent) {
 				c.onTilePointer(ev, item)
 				if ev.Button == 1 && ev.Kind == ui.PointerPress {
 					c.openContextMenu(ContextMenuState{
@@ -1329,7 +1327,11 @@ func (c *Controller) buildItemIcon(item search.SearchResult, compact bool) {
 
 				st := string(c.settings.Get().IconStyle)
 				th := c.theme.Get().Resolved
-				if bmp := c.icons.Get(item.Path, item.ModTime, st, th); bmp != nil {
+				var ready *ui.Signal[bool]
+				if item.Category == "disk" && item.Kind == desktop.KindApp {
+					ready = c.searchIconsReady
+				}
+				if bmp := c.icons.lookup(item.Path, item.ModTime, st, th, ready); bmp != nil {
 					return bmp
 				}
 				return FileMagnetSVG(item.BadgeColor, item.Ext, th == "dark")
@@ -1761,8 +1763,9 @@ func (c *Controller) buildFooterBar() {
 
 		ui.Box().Style(s.Grow(1))
 
-		// Right side: Clickable dot-pill pagination capsule when pages > 1
-		ui.Dynamic(func() {
+		// A different result slice often leaves every page control unchanged.
+		type pager struct{ current, total int }
+		ui.DynamicOn(func() pager {
 			total := len(c.results.Get())
 			ps := c.pageSize()
 			if dv := c.dirView.Get(); dv != nil {
@@ -1771,7 +1774,9 @@ func (c *Controller) buildFooterBar() {
 			}
 			pages := max(1, (total+ps-1)/ps)
 			cur := min(pages-1, max(0, c.page.Get()))
-
+			return pager{cur, pages}
+		}, func(p pager) {
+			cur, pages := p.current, p.total
 			if pages <= 1 {
 				return
 			}

@@ -110,17 +110,20 @@ type InboxCategory struct {
 }
 
 type Controller struct {
-	listMode   *ui.Signal[bool]
-	holding    bool
-	renameFile string
-	filters    *filterEditor
-	order      *ui.Signal[string]
-	tools      fileTools
-	batch      batchState
-	ruleEditor *ruleEditor
-	backend    Backend
-	postMu     sync.Mutex
-	postFn     func(func())
+	inboxItems          *ui.Signal[[]desktop.DesktopItem]
+	returningFromSearch bool
+	listMode            *ui.Signal[bool]
+	holding             bool
+	desktopJobs         desktopQueue
+	renameFile          string
+	filters             *filterEditor
+	order               *ui.Signal[string]
+	tools               fileTools
+	batch               batchState
+	ruleEditor          *ruleEditor
+	backend             Backend
+	postMu              sync.Mutex
+	postFn              func(func())
 
 	// Reactive signals read by GPU-native UI bindings
 	panelOpen   *ui.Signal[bool]
@@ -180,7 +183,7 @@ type Controller struct {
 
 	recordingHotkey *ui.Signal[bool]
 
-	results      *ui.Signal[[]search.SearchResult]
+	results      resultList
 	drivePending *ui.Signal[bool]
 	driveTotal   *ui.Signal[int]
 	driveMerged  *ui.Signal[bool]
@@ -206,7 +209,9 @@ type Controller struct {
 	icons       *IconCache
 
 	searchDebounceCancel func()
-	driveDelayCancel     func()
+	iconDelayCancel      func()
+	searchIconsReady     *ui.Signal[bool]
+	refineCancel         func()
 	composePending       bool
 
 	railWheelAt time.Time
@@ -230,8 +235,10 @@ func NewController(backend Backend) *Controller {
 	}
 
 	c := &Controller{
-		listMode:      ui.NewSignal(false),
-		savedSettings: boot.Settings, backend: backend,
+		searchIconsReady: ui.NewSignal(true),
+		inboxItems:       ui.NewSignalFunc(inboxItemsFrom(boot.Snapshot), nil),
+		listMode:         ui.NewSignal(false),
+		savedSettings:    boot.Settings, backend: backend,
 		panelOpen:        ui.NewSignal(false),
 		snapshot:         ui.NewSignalFunc(boot.Snapshot, nil),
 		settings:         ui.NewSignalFunc(boot.Settings, nil),
@@ -271,7 +278,6 @@ func NewController(backend Backend) *Controller {
 		tagSparks:        ui.NewSignal(TagSparkBurst{}),
 		recordingHotkey:  ui.NewSignal(false),
 		tagPillEls:       make(map[string]ui.Element, 8),
-		results:          ui.NewSignalFunc([]search.SearchResult(nil), nil),
 		drivePending:     ui.NewSignal(false),
 		driveTotal:       ui.NewSignal(0), driveMerged: ui.NewSignal(false),
 		dirView:         ui.NewSignalFunc[*DirViewState](nil, nil),
@@ -283,6 +289,7 @@ func NewController(backend Backend) *Controller {
 		updateState:     ui.NewSignalFunc(UpdateUIState{Phase: "idle"}, nil),
 		shortcutSig:     ui.NewSignal(savedKey),
 	}
+	c.results = resultList{owner: c, revision: ui.NewSignal(uint64(0))}
 	c.tools = newFileTools()
 	c.filters = newFilters()
 	c.order = ui.NewSignal("")
@@ -597,8 +604,9 @@ func (c *Controller) ClearIconCache() {
 func (c *Controller) OnSnapshot(snap desktop.Snapshot) {
 	c.Post(func() {
 		c.snapshot.Set(snap)
+		c.inboxItems.Set(inboxItemsFrom(snap))
 		// Keep the inbox cursor inside the remaining new items.
-		if items := inboxItemsFrom(snap); len(items) == 0 {
+		if items := c.inboxItems.Peek(); len(items) == 0 {
 			c.inboxIdx.Set(0)
 		} else if idx := c.inboxIdx.Peek(); idx >= len(items) {
 			c.inboxIdx.Set(len(items) - 1)
@@ -802,11 +810,11 @@ func inboxItemsFrom(snap desktop.Snapshot) []desktop.DesktopItem {
 }
 
 func (c *Controller) newItems() []desktop.DesktopItem {
-	return inboxItemsFrom(c.snapshot.Get())
+	return c.inboxItems.Get()
 }
 
 func (c *Controller) newItemsPeek() []desktop.DesktopItem {
-	return inboxItemsFrom(c.snapshot.Peek())
+	return c.inboxItems.Peek()
 }
 
 func (c *Controller) inboxItemAt(items []desktop.DesktopItem, idx int) (desktop.DesktopItem, int, bool) {
@@ -822,13 +830,17 @@ func (c *Controller) inboxItemAt(items []desktop.DesktopItem, idx int) (desktop.
 	return items[idx], idx, true
 }
 
-func (c *Controller) refreshResults() {
-	c.refreshResultsWith(0)
+// Only change page direction when crossing the grid/list boundary.
+func (c *Controller) setListMode(list bool) {
+	if list == c.listMode.Peek() {
+		return
+	}
+	c.returningFromSearch = !list
+	c.pageSlideDir = 0
+	c.listMode.Set(list)
 }
 
-// refreshResultsWith runs the desktop search synchronously and, when drives
-// should join, starts the disk search after the adaptive input delay.
-func (c *Controller) refreshResultsWith(driveDelay time.Duration) {
+func (c *Controller) refreshResults() {
 	view := c.activeView.Peek()
 	if view == "__settings__" || c.dirView.Peek() != nil {
 		return
@@ -839,12 +851,13 @@ func (c *Controller) refreshResultsWith(driveDelay time.Duration) {
 	drives := c.drives.Peek()
 
 	seq := c.searchSeq.Add(1)
-	cancelTimer(&c.driveDelayCancel)
+	cancelTimer(&c.refineCancel)
+	cancelTimer(&c.iconDelayCancel)
 	c.drivePending.Set(false)
 	wasMerged := c.driveMerged.Peek()
 	c.holding = false
 	list := c.filters.active.Peek() || strings.TrimSpace(q) != ""
-	publish := func() { c.holding = false; c.listMode.Set(list); c.driveMerged.Set(false) }
+	publish := func() { c.holding = false; c.setListMode(list); c.driveMerged.Set(false) }
 
 	if special, ok := c.specialResults(q); ok {
 		publish()
@@ -868,123 +881,171 @@ func (c *Controller) refreshResultsWith(driveDelay time.Duration) {
 	if view == "all" && (opts.custom || c.filters.active.Peek()) {
 		searchView = search.IndexedView
 	}
-	resp := c.backend.Search(searchView, searchCategory, opts.text)
-	desktopFiltered := opts.filter(resp.Items, time.Now())
-	if view == "all" && cat == "all" {
-		if !opts.recent && !opts.today || opts.ext != "" || opts.explicitType {
-			desktopFiltered = FilterDesktopResultsByType(desktopFiltered, typ)
-		}
-	}
-	filter := c.filters.applied
-	if c.filters.active.Peek() {
-		desktopFiltered = slices.DeleteFunc(slices.Clone(desktopFiltered), func(it search.SearchResult) bool {
-			return !filter.Accept([]byte(filepath.Dir(it.Path)), []byte(it.Name), it.Size, it.ModTime, it.Kind != desktop.KindFolder && it.Size >= 0)
-		})
-	}
-	order := c.order.Peek()
-	if order != "" {
-		desktopFiltered = slices.Clone(desktopFiltered)
-		sortResults(desktopFiltered, order)
-	}
+	filter, filtering, order := c.filters.applied, c.filters.active.Peek(), c.order.Peek()
 	diskQuery := opts.driveQuery()
-	if c.filters.active.Peek() && diskQuery == "" && q == "" {
+	if filtering && diskQuery == "" && q == "" {
 		diskQuery = "*"
 	}
 	join := !opts.recent && !opts.today && ShouldSearchDrives(view, cat, diskQuery, drives)
-	c.holding = join && len(c.results.Peek()) > 0 && (wasMerged || len(desktopFiltered) == 0)
-	if !c.holding {
+	c.drivePending.Set(join)
+	if join {
+		c.searchIconsReady.Set(typ != ResultTypeApp)
+	}
+	load := func() []search.SearchResult {
+		resp := c.backend.Search(searchView, searchCategory, opts.text)
+		if c.searchSeq.Load() != seq {
+			return nil
+		}
+		desktopFiltered := opts.filter(resp.Items, time.Now())
+		owned := opts.custom
+		if view == "all" && cat == "all" && (!opts.recent && !opts.today || opts.ext != "" || opts.explicitType) {
+			desktopFiltered = FilterDesktopResultsByType(desktopFiltered, typ)
+			owned = true
+		}
+		if !owned && (filtering || order != "") {
+			desktopFiltered = slices.Clone(desktopFiltered)
+		}
+		if filtering {
+			desktopFiltered = slices.DeleteFunc(desktopFiltered, func(it search.SearchResult) bool {
+				return !filter.Accept([]byte(filepath.Dir(it.Path)), []byte(it.Name), it.Size, it.ModTime, it.Kind != desktop.KindFolder && it.Size >= 0)
+			})
+		}
+		if order != "" && c.searchSeq.Load() == seq {
+			sortResults(desktopFiltered, order)
+		}
+		return desktopFiltered
+	}
+	apply := func(items []search.SearchResult) {
+		c.holding = join && len(c.results.Peek()) > 0 && (wasMerged || len(items) == 0)
+		if c.holding {
+			return
+		}
 		publish()
-		c.results.Set(desktopFiltered)
-
-		maxPage := max(0, (len(desktopFiltered)-1)/c.pageSizePeek())
-		if c.page.Peek() > maxPage {
+		c.results.Set(items)
+		if c.page.Peek() > max(0, (len(items)-1)/c.pageSizePeek()) {
 			c.page.Set(0)
 		}
-		if len(desktopFiltered) == 0 {
-			c.selectedIdx.Set(0)
-		} else if c.selectedIdx.Peek() >= len(desktopFiltered) {
+		if c.selectedIdx.Peek() >= len(items) {
 			c.selectedIdx.Set(0)
 		}
+		if !join {
+			c.finishActivation(seq)
+		}
+	}
+	var drive func([]search.SearchResult)
+	if join {
+		filter.Fuzzy = filter.Regex == ""
+		drive = func(items []search.SearchResult) {
+			c.searchDrives(seq, items, typ, order, diskQuery, filter)
+		}
+	}
+	c.prepareDesktop(seq, list || order != "", load, apply, drive)
+}
 
+func (c *Controller) searchDrives(seq uint64, baseResults []search.SearchResult, typ ResultType, order, diskQuery string, filter driveindex.Filter) {
+	merge := func(resp driveindex.DriveSearchResponse) []search.SearchResult {
+		return mergeOrderedResults(baseResults, &resp, typ, order)
 	}
-	filter.Fuzzy = filter.Regex == ""
-	if !join {
-		return
-	}
-	c.drivePending.Set(true)
-	baseResults := slices.Clone(desktopFiltered)
-	enrich := typ == ResultTypeApp
-	startDrive := func() {
-		go func() {
-			kind := filter.Encode(string(typ), order)
-			driveResp := c.backend.SearchDrives(diskQuery, DriveResultLimit, enrich, kind)
+	go func() {
+		if c.searchSeq.Load() != seq {
+			return
+		}
+		kind := filter.Encode(string(typ), order)
+		driveResp := c.backend.SearchDrives(diskQuery, DriveResultLimit, kind, func() bool { return c.searchSeq.Load() != seq })
+		if c.searchSeq.Load() != seq {
+			return
+		}
+		merged := merge(driveResp)
+		c.Post(func() {
 			if c.searchSeq.Load() != seq {
 				return
 			}
-			merged := MergeDriveResults(baseResults, &driveResp, typ)
-			if order != "" {
-				sortResults(merged, order)
+			c.drivePending.Set(false)
+			c.driveTotal.Set(driveResp.Total)
+			held := c.holding
+			c.holding = false
+			c.setListMode(true)
+			c.driveMerged.Set(true)
+			if held {
+				c.page.Set(0)
+				c.selectedIdx.Set(0)
 			}
-			c.Post(func() {
-				if c.searchSeq.Load() != seq {
-					return
-				}
-				c.drivePending.Set(false)
-				c.driveTotal.Set(driveResp.Total)
-				held := c.holding
-				c.holding = false
-				c.listMode.Set(list)
-				c.driveMerged.Set(true)
-				if held {
-					c.page.Set(0)
-					c.selectedIdx.Set(0)
-				}
-				selected := c.selectedIdx.Peek()
-				if !held && selected >= 0 && selected < len(baseResults) {
-					for i := range merged {
-						if merged[i].ID == baseResults[selected].ID {
-							c.selectedIdx.Set(i)
-							c.page.Set(i / c.pageSizePeek())
-							break
-						}
+			selected := c.selectedIdx.Peek()
+			if !held && selected >= 0 && selected < len(baseResults) {
+				for i := range merged {
+					if merged[i].ID == baseResults[selected].ID {
+						c.selectedIdx.Set(i)
+						c.page.Set(i / c.pageSizePeek())
+						break
 					}
 				}
-				c.results.Set(merged)
-				if c.pendingActivation == seq {
-					c.pendingActivation = 0
-					c.activateSelected()
+			}
+			c.results.Set(merged)
+			if typ == ResultTypeApp && len(merged) > 0 {
+				c.iconDelayCancel = c.after(65*time.Millisecond, func() {
+					c.iconDelayCancel = nil
+					if c.searchSeq.Load() == seq {
+						c.searchIconsReady.Set(true)
+					}
+				})
+			}
+			if !c.finishActivation(seq) && typ == ResultTypeApp && len(merged) > 1 && len(driveResp.Items) > 0 {
+				c.refineWhenIdle(seq, driveResp, merge)
+			}
+		})
+	}()
+}
+
+// Name and path deduplication has already run. Only read executable identities
+// after typing stops. Never move a keyboard selection or an open context menu.
+func (c *Controller) refineWhenIdle(seq uint64, resp driveindex.DriveSearchResponse, merge func(driveindex.DriveSearchResponse) []search.SearchResult) {
+	stale := func() bool { return c.searchSeq.Load() != seq }
+	busy := func() bool {
+		return stale() || c.kbdNav.Peek() || c.ctxMenu.Peek() != nil || c.batch.active.Peek() || c.page.Peek() != 0 || c.tileDrag.Peek().id != ""
+	}
+	c.refineCancel = c.after(350*time.Millisecond, func() {
+		c.refineCancel = nil
+		if busy() {
+			return
+		}
+		go func() {
+			refined, ok := driveindex.RefineApplications(resp, stale)
+			if !ok {
+				return
+			}
+			next := merge(refined)
+			c.Post(func() {
+				if busy() {
+					return
+				}
+				current, sel := c.results.Peek(), c.selectedIdx.Peek()
+				if len(next) < len(current) && sel >= 0 && sel < len(next) && current[sel].ID == next[sel].ID {
+					c.results.Set(next)
 				}
 			})
 		}()
-	}
-	if driveDelay > 0 {
-		c.driveDelayCancel = c.after(driveDelay, func() {
-			c.driveDelayCancel = nil
-			if c.searchSeq.Load() == seq {
-				startDrive()
-			}
-		})
-		return
-	}
-	startDrive()
+	})
 }
 
 func (c *Controller) cancelSearch() {
+	c.holding = false
 	c.searchSeq.Add(1)
+	cancelTimer(&c.refineCancel)
 	c.pendingActivation = 0
 	cancelTimer(&c.searchDebounceCancel)
-	cancelTimer(&c.driveDelayCancel)
+	cancelTimer(&c.iconDelayCancel)
 	c.drivePending.Set(false)
 }
 func (c *Controller) scheduleSearch() {
-	c.searchDebounceCancel = c.after(6*time.Millisecond, func() {
+	// A second UI timer for disk search would cost another whole frame.
+	c.searchDebounceCancel = c.after(3*time.Millisecond+diskDelay(c.query.Peek()), func() {
 		c.searchDebounceCancel = nil
-		c.refreshResultsWith(diskDelay(c.query.Peek()))
+		c.refreshResults()
 	})
 }
 func (c *Controller) clearSearchNow() {
 	cancelTimer(&c.searchDebounceCancel)
-	c.refreshResultsWith(0)
+	c.refreshResults()
 }
 
 func (c *Controller) onQueryInput(q, prev string) {
@@ -1271,10 +1332,7 @@ func (c *Controller) activateSelected() {
 	if c.searchDebounceCancel != nil {
 		c.clearSearchNow()
 	}
-	if c.drivePending.Peek() && (c.holding || len(c.results.Peek()) == 0) {
-		if c.driveDelayCancel != nil {
-			c.clearSearchNow()
-		}
+	if c.holding || c.drivePending.Peek() && len(c.results.Peek()) == 0 {
 		c.pendingActivation = c.searchSeq.Load()
 		return
 	}
@@ -1429,6 +1487,7 @@ func (c *Controller) View() {
 
 	if latest := c.backend.Bootstrap(); len(latest.Snapshot.Items) > 0 || len(latest.Snapshot.Folders) > 0 {
 		c.snapshot.Set(latest.Snapshot)
+		c.inboxItems.Set(inboxItemsFrom(latest.Snapshot))
 		c.drives.Set(latest.Drives)
 		if len(latest.Settings.DesktopTags) > 0 {
 			c.tags.Set(slices.Clone(latest.Settings.DesktopTags))

@@ -539,6 +539,12 @@ func (ic *IconCache) Clear() {
 
 // Get returns the GPU bitmap if already loaded, or triggers async extraction and returns nil.
 func (ic *IconCache) Get(path string, modTime int64, styleName, theme string) *ui.Bitmap {
+	return ic.lookup(path, modTime, styleName, theme, nil)
+}
+
+// Keep returning cached images during rapid typing. Only new disk reads
+// depend on the quiet-period signal, so existing icons never blink off.
+func (ic *IconCache) lookup(path string, modTime int64, styleName, theme string, ready *ui.Signal[bool]) *ui.Bitmap {
 	if path == "" || ic.backend == nil {
 		return nil
 	}
@@ -553,6 +559,10 @@ func (ic *IconCache) Get(path string, modTime int64, styleName, theme string) *u
 	if signal := ic.loading[key]; signal != nil {
 		ic.mu.Unlock()
 		signal.Get()
+		return nil
+	}
+	if ready != nil && !ready.Get() {
+		ic.mu.Unlock()
 		return nil
 	}
 	signal := ui.NewSignal(false)

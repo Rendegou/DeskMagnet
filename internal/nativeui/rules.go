@@ -98,25 +98,32 @@ func (c *Controller) buildRuleEditor() {
 func (c *Controller) smartResults(rule config.SmartRule, q string, seq uint64) {
 	match := rule.Matcher(time.Now())
 	publish := func(r []search.SearchResult) {
+		c.holding = false
 		c.results.Set(r)
 		if c.selectedIdx.Peek() >= len(r) || c.page.Peek()*c.pageSizePeek() >= len(r) {
 			c.selectedIdx.Set(0)
 			c.page.Set(0)
 		}
+		c.finishActivation(seq)
 	}
 	if rule.Source == "" {
-		items := c.backend.Search(search.IndexedView, "all", q).Items
-		var out []search.SearchResult
-		for _, v := range items {
-			if match(v.Name, v.Path, v.Kind == desktop.KindFolder, v.ModTime) {
-				out = append(out, v)
+		c.prepareDesktop(seq, q != "", func() []search.SearchResult {
+			items := c.backend.Search(search.IndexedView, "all", q).Items
+			var out []search.SearchResult
+			for i, v := range items {
+				if i&255 == 0 && c.searchSeq.Load() != seq {
+					return nil
+				}
+				if match(v.Name, v.Path, v.Kind == desktop.KindFolder, v.ModTime) {
+					out = append(out, v)
+				}
 			}
-		}
-		publish(out)
+			return out
+		}, publish, nil)
 		return
 	}
 	c.drivePending.Set(true)
-	c.results.Set(nil)
+	c.holding = true
 	go func() {
 		out, err := readRuleFolder(rule.Source, q, match, func() bool { return c.searchSeq.Load() != seq })
 		c.Post(func() {

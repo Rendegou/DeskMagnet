@@ -58,6 +58,7 @@ type chunkMatches struct {
 }
 type mappedIndex struct {
 	prefixes      [numSearchChunks]atomic.Pointer[chunkMatches]
+	appOffsets    [numSearchChunks]atomic.Pointer[chunkMatches]
 	view          *mappedView
 	dirCount      uint32
 	entryCount    uint32
@@ -637,6 +638,9 @@ func (idx *mappedIndex) searchWithAbort(tokens [][]byte, limit int, abort func()
 
 	// 1. Scan live delta additions first
 	for i := range addedList {
+		if i&255 == 0 && abort != nil && abort() {
+			return nil, 0
+		}
 		ae := &addedList[i]
 		lowPath := ae.lowerPath
 		if lowPath == "" {
@@ -714,6 +718,11 @@ func (idx *mappedIndex) searchWithAbort(tokens [][]byte, limit int, abort func()
 			}(i, rg)
 		}
 		wg.Wait()
+		count := 0
+		for _, result := range results {
+			count += len(result.cands)
+		}
+		out = slices.Grow(out, count)
 		for i := range results {
 			totalHits += results[i].hits
 			out = append(out, results[i].cands...)
@@ -737,12 +746,15 @@ func (idx *mappedIndex) scanChunk(slot int,
 	seenDelta, dirtyDirs map[string]bool,
 	abort func() bool, kind, order string, f Filter,
 ) ([]searchCandidate, int) {
+	if abort != nil && abort() {
+		return nil, 0
+	}
 	data := idx.view.data
 	pos := startOff
 	tok0 := tokens[0]
 	multiTok := len(tokens) > 1
 	capHits := max(limit, 16)
-	h := &candidateHeap{order: order, items: make([]searchCandidate, 0, min(capHits, 64)), cap: capHits}
+	h := &candidateHeap{order: order, cap: capHits}
 	totalHits := 0
 	iter := 0
 	var dirty bool
@@ -759,13 +771,25 @@ func (idx *mappedIndex) scanChunk(slot int,
 	)
 
 	// Only reuse complete base-file matches. Delta overlays are always evaluated afresh.
-	var prior, next *chunkMatches
-	if !multiTok && (!f.Fuzzy || bytes.IndexFunc(tok0, func(r rune) bool { return r < 'a' || r > 'z' }) >= 0) {
+	var prior, next, apps *chunkMatches
+	fuzzy := !multiTok && f.Fuzzy && fuzzyToken(tok0)
+	deferFileKind := !multiTok && kind == "file"
+	// A single ASCII letter may be extended into a pinyin or typo match.
+	// Never narrow such a fuzzy search to exact matches of the first letter.
+	if !multiTok && (!f.Fuzzy || !asciiLetters(tok0)) {
 		prior = idx.prefixes[slot].Load()
 		if prior != nil && (prior.kind != kind || !strings.HasPrefix(string(tok0), prior.token)) {
 			prior = nil
 		}
 		next = &chunkMatches{token: string(tok0), kind: kind}
+	}
+	// Executables and launchers are sparse. Record their offsets once per
+	// immutable mapping, before query, filter and live-overlay checks.
+	if prior == nil && kind == "app" {
+		prior = idx.appOffsets[slot].Load()
+		if prior == nil {
+			apps = &chunkMatches{kind: kind}
+		}
 	}
 	for pos+23 <= endOff {
 		if prior != nil {
@@ -790,20 +814,33 @@ func (idx *mappedIndex) scanChunk(slot int,
 		}
 		nameBytes := data[pos : pos+nameLen]
 		pos += nameLen
-		if !matchesKind(kind, nameBytes, flags&flagIsDir != 0) {
+		if deferFileKind && flags&flagIsDir != 0 {
 			continue
+		}
+		if prior == nil && !deferFileKind && !matchesKind(kind, nameBytes, flags&flagIsDir != 0) {
+			continue
+		}
+		if apps != nil {
+			if len(apps.offsets) < 32768 {
+				apps.offsets = append(apps.offsets, start)
+			} else {
+				apps = nil // Never publish a partial set.
+			}
 		}
 
 		if !multiTok {
 			nIdx := indexFoldBytes(nameBytes, tok0)
 			extra := 0
 			if nIdx < 0 {
-				if f.Fuzzy {
-					extra = approximate(nameBytes, tok0)
+				if fuzzy {
+					extra = approximateASCII(nameBytes, tok0)
 				}
 				if extra == 0 {
 					continue
 				}
+			}
+			if prior == nil && deferFileKind && !matchesKind(kind, nameBytes, flags&flagIsDir != 0) {
+				continue
 			}
 			if next != nil {
 				if len(next.offsets) < 8192 {
@@ -865,8 +902,13 @@ func (idx *mappedIndex) scanChunk(slot int,
 			totalHits++
 		}
 	}
-	if next != nil && (abort == nil || !abort()) {
-		idx.prefixes[slot].Store(next)
+	if abort == nil || !abort() {
+		if next != nil {
+			idx.prefixes[slot].Store(next)
+		}
+		if apps != nil {
+			idx.appOffsets[slot].CompareAndSwap(nil, apps)
+		}
 	}
 	return h.items, totalHits
 }
@@ -928,13 +970,27 @@ func addCandidate(
 		heap.Fix(h, 0)
 		return true
 	}
-	heap.Push(h, cand)
+	if len(h.items) == 0 {
+		h.items = make([]searchCandidate, 0, h.cap)
+	}
+	h.items = append(h.items, cand)
+	heap.Fix(h, len(h.items)-1)
 	return true
 }
 
 func pathPenalty(dir []byte) int {
 	for seg := range bytes.SplitSeq(dir, []byte{'\\'}) {
-		switch strings.ToLower(string(seg)) {
+		var buf [12]byte
+		if len(seg) > len(buf) || len(seg) < 3 {
+			continue
+		}
+		for i, c := range seg {
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			buf[i] = c
+		}
+		switch string(buf[:len(seg)]) {
 		case "node_modules", "build", "dist", "target", ".git", "__pycache__", "cache", ".cache", "obj":
 			return 100
 		}
